@@ -1,0 +1,245 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux vet, race tests & Windows cross-builds
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+
+      - name: Run go vet (linux and windows targets)
+        run: |
+          go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
+          GOOS=windows GOARCH=arm64 go vet ./...
+
+      - name: Run race tests
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -count=1 -v ./...
+
+      - name: Cross-compile Windows release binaries
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p dist
+          COMMIT=$(git rev-parse --short HEAD)
+          DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          LDFLAGS="-s -w -X github.com/heliophane/winupdate2hook/internal/version.Version=${COMMIT} -X github.com/heliophane/winupdate2hook/internal/version.Commit=${COMMIT} -X github.com/heliophane/winupdate2hook/internal/version.Date=${DATE}"
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="$LDFLAGS" -o dist/winupdate2hook-windows-amd64.exe ./cmd/winupdate2hook
+          GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="$LDFLAGS" -o dist/winupdate2hook-windows-arm64.exe ./cmd/winupdate2hook
+          test -s dist/winupdate2hook-windows-amd64.exe
+          test -s dist/winupdate2hook-windows-arm64.exe
+
+  windows:
+    name: Windows tests, exe version & collect.ps1 verification
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+
+      - name: Ensure C compiler is available for -race
+        shell: pwsh
+        run: |
+          $gcc = Get-Command gcc -ErrorAction SilentlyContinue
+          if (-not $gcc) {
+            foreach ($candidate in @('C:\msys64\mingw64\bin', 'C:\msys64\ucrt64\bin')) {
+              if (Test-Path (Join-Path $candidate 'gcc.exe')) {
+                $candidate | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+                $env:PATH = "$candidate;$env:PATH"
+                $gcc = Get-Command gcc -ErrorAction SilentlyContinue
+                break
+              }
+            }
+          }
+          if (-not $gcc) {
+            throw 'gcc is required for go test -race on Windows, but was not found on PATH or in MSYS2.'
+          }
+          & gcc --version | Select-Object -First 1
+
+      - name: Run go vet and race tests
+        shell: pwsh
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -race -count=1 -v ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows exe and verify version command
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          $commit = (git rev-parse --short HEAD).Trim()
+          $date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+          $ldflags = "-s -w -X github.com/heliophane/winupdate2hook/internal/version.Version=$commit -X github.com/heliophane/winupdate2hook/internal/version.Commit=$commit -X github.com/heliophane/winupdate2hook/internal/version.Date=$date"
+          go build -trimpath -ldflags="$ldflags" -o dist\winupdate2hook.exe ./cmd/winupdate2hook
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $verOut = & .\dist\winupdate2hook.exe version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host "version output: $verOut"
+          if ($verOut -notmatch 'winupdate2hook ' -or $verOut -notmatch 'windows/amd64') {
+            throw "Unexpected version output: $verOut"
+          }
+
+      - name: Verify collect.ps1 and scrubber under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($PSVersionTable.PSVersion.Major -ne 5) {
+            throw "Expected Windows PowerShell 5.x, got $($PSVersionTable.PSVersion)"
+          }
+
+          foreach ($scriptPath in @('.\scripts\collect.ps1', '.\scripts\test_collect_scrubber.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $scriptPath).Path, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              throw "Syntax errors in $scriptPath : $($errors[0].Message)"
+            }
+          }
+
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test_collect_scrubber.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $outFile = Join-Path $env:RUNNER_TEMP ("collect-ps51-" + [guid]::NewGuid().ToString('N') + ".txt")
+          try {
+            $null = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\collect.ps1 -OutPath $outFile 2>&1
+            if ($LASTEXITCODE -ne 0) {
+              throw "collect.ps1 failed under PowerShell 5.1 with exit code $LASTEXITCODE"
+            }
+            if (-not (Test-Path -LiteralPath $outFile) -or (Get-Item -LiteralPath $outFile).Length -le 0) {
+              throw "collect.ps1 produced missing or empty output under PowerShell 5.1"
+            }
+
+            $content = [System.IO.File]::ReadAllText($outFile)
+
+            $hostCandidates = @($env:COMPUTERNAME, [System.Net.Dns]::GetHostName()) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+            foreach ($h in $hostCandidates) {
+              if ($content.IndexOf($h, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                throw "FAIL: runner computer name appeared in collect.ps1 output (PS 5.1)"
+              }
+            }
+
+            $user = if ($null -ne $env:USERNAME) { $env:USERNAME.Trim() } else { '' }
+            if ($user.Length -ge 4) {
+              if ($content.IndexOf($user, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                throw "FAIL: runner user name appeared in collect.ps1 output (PS 5.1)"
+              }
+            }
+            elseif ($user.Length -eq 3) {
+              if ($content -match ("(?i)\b" + [regex]::Escape($user) + "\b")) {
+                throw "FAIL: runner user name appeared in collect.ps1 output (PS 5.1)"
+              }
+            }
+
+            foreach ($m in [regex]::Matches($content, '(?is)<Computer>([^<]*)</Computer>')) {
+              if ($m.Groups[1].Value -ne 'REDACTED-HOST') {
+                throw "FAIL: unredacted <Computer> tag in collect.ps1 output (PS 5.1)"
+              }
+            }
+
+            $sectionMatches = [regex]::Matches($content, '(?is)===== BEGIN CHANNEL_EVENTS_19_20_43 \[([^\]]+)\] =====(.*?)===== END CHANNEL_EVENTS_19_20_43')
+            $countsSummary = New-Object System.Collections.Generic.List[string]
+            foreach ($sm in $sectionMatches) {
+              $ch = $sm.Groups[1].Value
+              $evCount = ([regex]::Matches($sm.Groups[2].Value, '<Event\b')).Count
+              $countsSummary.Add("$ch=$evCount")
+            }
+            Write-Host "PASS (PS 5.1): collect.ps1 verified; event counts (19/20/43): $($countsSummary -join ', ')"
+          }
+          finally {
+            Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Verify collect.ps1 and scrubber under PowerShell 7
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($PSVersionTable.PSVersion.Major -lt 7) {
+            throw "Expected PowerShell 7+, got $($PSVersionTable.PSVersion)"
+          }
+
+          foreach ($scriptPath in @('.\scripts\collect.ps1', '.\scripts\test_collect_scrubber.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $scriptPath).Path, [ref]$tokens, [ref]$errors)
+            if ($errors.Count -gt 0) {
+              throw "Syntax errors in $scriptPath : $($errors[0].Message)"
+            }
+          }
+
+          pwsh -NoProfile -File .\scripts\test_collect_scrubber.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $outFile = Join-Path $env:RUNNER_TEMP ("collect-ps7-" + [guid]::NewGuid().ToString('N') + ".txt")
+          try {
+            $null = & pwsh -NoProfile -File .\scripts\collect.ps1 -OutPath $outFile 2>&1
+            if ($LASTEXITCODE -ne 0) {
+              throw "collect.ps1 failed under PowerShell 7 with exit code $LASTEXITCODE"
+            }
+            if (-not (Test-Path -LiteralPath $outFile) -or (Get-Item -LiteralPath $outFile).Length -le 0) {
+              throw "collect.ps1 produced missing or empty output under PowerShell 7"
+            }
+
+            $content = [System.IO.File]::ReadAllText($outFile)
+
+            $hostCandidates = @($env:COMPUTERNAME, [System.Net.Dns]::GetHostName()) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+            foreach ($h in $hostCandidates) {
+              if ($content.IndexOf($h, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                throw "FAIL: runner computer name appeared in collect.ps1 output (PS 7)"
+              }
+            }
+
+            $user = if ($null -ne $env:USERNAME) { $env:USERNAME.Trim() } else { '' }
+            if ($user.Length -ge 4) {
+              if ($content.IndexOf($user, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                throw "FAIL: runner user name appeared in collect.ps1 output (PS 7)"
+              }
+            }
+            elseif ($user.Length -eq 3) {
+              if ($content -match ("(?i)\b" + [regex]::Escape($user) + "\b")) {
+                throw "FAIL: runner user name appeared in collect.ps1 output (PS 7)"
+              }
+            }
+
+            foreach ($m in [regex]::Matches($content, '(?is)<Computer>([^<]*)</Computer>')) {
+              if ($m.Groups[1].Value -ne 'REDACTED-HOST') {
+                throw "FAIL: unredacted <Computer> tag in collect.ps1 output (PS 7)"
+              }
+            }
+
+            $sectionMatches = [regex]::Matches($content, '(?is)===== BEGIN CHANNEL_EVENTS_19_20_43 \[([^\]]+)\] =====(.*?)===== END CHANNEL_EVENTS_19_20_43')
+            $countsSummary = New-Object System.Collections.Generic.List[string]
+            foreach ($sm in $sectionMatches) {
+              $ch = $sm.Groups[1].Value
+              $evCount = ([regex]::Matches($sm.Groups[2].Value, '<Event\b')).Count
+              $countsSummary.Add("$ch=$evCount")
+            }
+            Write-Host "PASS (PS 7): collect.ps1 verified; event counts (19/20/43): $($countsSummary -join ', ')"
+          }
+          finally {
+            Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
+          }

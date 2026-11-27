@@ -1,0 +1,11 @@
+# Build artifacts
+dist/
+*.exe
+*.out
+coverage.txt
+
+# Collected host output (scrubbed, but keep local captures out of git)
+winupdate2hook-collected*.txt
+
+# OS metadata
+.DS_Store
