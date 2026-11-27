@@ -306,7 +306,7 @@ jobs:
             # Verify all 3 tasks run as LOCAL SERVICE with battery & missed-start settings enabled.
             foreach ($taskName in @('OnUpdateEvent', 'OnStartup', 'PeriodicRetry')) {
               $task = Get-ScheduledTask -TaskPath '\winupdate2hook\' -TaskName $taskName
-              if ($task.Principal.UserId -ne 'NT AUTHORITY\LOCAL SERVICE' -and $task.Principal.UserId -ne 'S-1-5-19') {
+              if ($task.Principal.UserId -notin @('LOCAL SERVICE', 'NT AUTHORITY\LOCAL SERVICE', 'S-1-5-19')) {
                 throw "Task $taskName principal = $($task.Principal.UserId), want LOCAL SERVICE"
               }
               if ($task.Settings.DisallowStartIfOnBatteries -ne $false -or $task.Settings.StopIfGoingOnBatteries -ne $false -or $task.Settings.StartWhenAvailable -ne $true) {
@@ -320,6 +320,9 @@ jobs:
             }
             if ($installedDoc.Contains($fakeToken)) {
               throw 'Installed doctor leaked webhook token'
+            }
+            if ($installedDoc -notmatch 'Scheduled tasks\s*:\s*3 found' -or $installedDoc -match 'WARN:') {
+              throw "Installed doctor reported missing tasks or ACL warnings:`n$installedDoc"
             }
             Write-Host 'PASS: install.ps1 verified (LOCAL SERVICE baseline, ACLs, scheduled tasks, doctor)'
 
