@@ -112,7 +112,7 @@ jobs:
             throw "Expected Windows PowerShell 5.x, got $($PSVersionTable.PSVersion)"
           }
 
-          foreach ($scriptPath in @('.\scripts\collect.ps1', '.\scripts\test_collect_scrubber.ps1')) {
+          foreach ($scriptPath in @('.\scripts\collect.ps1', '.\scripts\test_collect_scrubber.ps1', '.\scripts\install.ps1')) {
             $tokens = $null
             $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $scriptPath).Path, [ref]$tokens, [ref]$errors)
@@ -182,7 +182,7 @@ jobs:
             throw "Expected PowerShell 7+, got $($PSVersionTable.PSVersion)"
           }
 
-          foreach ($scriptPath in @('.\scripts\collect.ps1', '.\scripts\test_collect_scrubber.ps1')) {
+          foreach ($scriptPath in @('.\scripts\collect.ps1', '.\scripts\test_collect_scrubber.ps1', '.\scripts\install.ps1')) {
             $tokens = $null
             $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $scriptPath).Path, [ref]$tokens, [ref]$errors)
@@ -242,4 +242,106 @@ jobs:
           }
           finally {
             Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Run dry-run, doctor, install, LOCAL SERVICE baseline, and uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fakeToken = 'FakeCiTestToken_DoNotUse_0123456789ABCDEF'
+          $fakeHook = "https://discord.com/api/webhooks/000000000000000000/$fakeToken"
+          $tmpData = Join-Path $env:RUNNER_TEMP ("w2h-data-" + [guid]::NewGuid().ToString('N'))
+          $hookFile = Join-Path $env:RUNNER_TEMP ("w2h-hook-" + [guid]::NewGuid().ToString('N') + ".url")
+
+          try {
+            New-Item -ItemType Directory -Path $tmpData -Force | Out-Null
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText($hookFile, $fakeHook, $utf8NoBom)
+            [System.IO.File]::WriteAllText((Join-Path $tmpData 'webhook.url'), $fakeHook, $utf8NoBom)
+
+            $dryOut = & .\dist\winupdate2hook.exe run --dry-run --data-dir $tmpData 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) {
+              throw "run --dry-run failed ($LASTEXITCODE): $dryOut"
+            }
+            if ($dryOut.Contains($fakeToken)) {
+              throw 'run --dry-run leaked webhook token'
+            }
+            Write-Host 'PASS: run --dry-run succeeded without secret leakage'
+
+            $docOut = & .\dist\winupdate2hook.exe doctor --data-dir $tmpData 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) {
+              throw "doctor failed ($LASTEXITCODE): $docOut"
+            }
+            if ($docOut.Contains($fakeToken)) {
+              throw 'doctor leaked webhook token'
+            }
+            Write-Host 'PASS: doctor succeeded without secret leakage'
+
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -BinaryPath .\dist\winupdate2hook.exe -WebhookFile $hookFile
+            if ($LASTEXITCODE -ne 0) {
+              throw "install.ps1 failed with exit code $LASTEXITCODE"
+            }
+
+            $installedExe = Join-Path $env:ProgramFiles 'winupdate2hook\winupdate2hook.exe'
+            $installedData = Join-Path $env:ProgramData 'winupdate2hook'
+            $installedHook = Join-Path $installedData 'webhook.url'
+            $installedState = Join-Path $installedData 'state\state.json'
+
+            if (-not (Test-Path -LiteralPath $installedExe)) { throw "Missing $installedExe" }
+            if (-not (Test-Path -LiteralPath $installedHook)) { throw "Missing $installedHook" }
+            if (-not (Test-Path -LiteralPath $installedState)) { throw "Missing baseline $installedState (LOCAL SERVICE task did not initialize state)" }
+
+            # Verify webhook.url ACL forbids Users / Everyone / Authenticated Users.
+            $hookAcl = Get-Acl -LiteralPath $installedHook
+            if ($hookAcl.AreAccessRulesProtected -ne $true) {
+              throw 'webhook.url ACL inheritance was not disabled'
+            }
+            foreach ($rule in $hookAcl.Access) {
+              $sidVal = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+              if ($sidVal -in @('S-1-5-32-545', 'S-1-1-0', 'S-1-5-11')) {
+                throw "webhook.url ACL grants access to broad SID $sidVal"
+              }
+            }
+
+            # Verify all 3 tasks run as LOCAL SERVICE with battery & missed-start settings enabled.
+            foreach ($taskName in @('OnUpdateEvent', 'OnStartup', 'PeriodicRetry')) {
+              $task = Get-ScheduledTask -TaskPath '\winupdate2hook\' -TaskName $taskName
+              if ($task.Principal.UserId -ne 'NT AUTHORITY\LOCAL SERVICE' -and $task.Principal.UserId -ne 'S-1-5-19') {
+                throw "Task $taskName principal = $($task.Principal.UserId), want LOCAL SERVICE"
+              }
+              if ($task.Settings.DisallowStartIfOnBatteries -ne $false -or $task.Settings.StopIfGoingOnBatteries -ne $false -or $task.Settings.StartWhenAvailable -ne $true) {
+                throw "Task $taskName settings do not allow battery/missed starts"
+              }
+            }
+
+            $installedDoc = & $installedExe doctor 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) {
+              throw "Installed doctor failed ($LASTEXITCODE): $installedDoc"
+            }
+            if ($installedDoc.Contains($fakeToken)) {
+              throw 'Installed doctor leaked webhook token'
+            }
+            Write-Host 'PASS: install.ps1 verified (LOCAL SERVICE baseline, ACLs, scheduled tasks, doctor)'
+
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Uninstall
+            if ($LASTEXITCODE -ne 0) {
+              throw "install.ps1 -Uninstall failed with exit code $LASTEXITCODE"
+            }
+            if (Test-Path -LiteralPath $installedExe) { throw 'Uninstall did not remove executable' }
+            if (-not (Test-Path -LiteralPath $installedData)) { throw 'Uninstall unexpectedly removed ProgramData without -Purge' }
+            if (@(Get-ScheduledTask -TaskPath '\winupdate2hook\' -ErrorAction SilentlyContinue).Count -gt 0) {
+              throw 'Uninstall did not remove scheduled tasks'
+            }
+            Write-Host 'PASS: -Uninstall removed exe/tasks and preserved ProgramData'
+
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Uninstall -Purge
+            if ($LASTEXITCODE -ne 0) {
+              throw "install.ps1 -Uninstall -Purge failed with exit code $LASTEXITCODE"
+            }
+            if (Test-Path -LiteralPath $installedData) { throw '-Uninstall -Purge did not remove ProgramData' }
+            Write-Host 'PASS: -Uninstall -Purge removed ProgramData cleanly'
+          }
+          finally {
+            Remove-Item -LiteralPath $tmpData -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $hookFile -Force -ErrorAction SilentlyContinue
           }

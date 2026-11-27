@@ -1,0 +1,191 @@
+<Events>
+  <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+    <System>
+      <Provider Name='Microsoft-Windows-WindowsUpdateClient' Guid='{945a8954-c147-4acd-923f-40c45405a658}'/>
+      <EventID>19</EventID>
+      <Version>1</Version>
+      <Level>4</Level>
+      <Task>1</Task>
+      <Opcode>13</Opcode>
+      <Keywords>0x8000000000000018</Keywords>
+      <TimeCreated SystemTime='2026-11-20T14:15:59.4906090Z'/>
+      <EventRecordID>8501</EventRecordID>
+      <Correlation/>
+      <Execution ProcessID='976' ThreadID='5956'/>
+      <Channel>System</Channel>
+      <Computer>REDACTED-HOST</Computer>
+      <Security UserID='S-1-5-18'/>
+    </System>
+    <EventData>
+      <Data Name='updateTitle'>Update for Microsoft Defender Antivirus antimalware platform - KB4052623 (Version 4.18.26100.4) - Current Channel (Broad)</Data>
+      <Data Name='updateGuid'>{384c1ff3-d753-4745-9bae-0a94011ce5a5}</Data>
+      <Data Name='updateRevisionNumber'>200</Data>
+      <Data Name='serviceGuid'>{7971f918-a847-4430-9279-4a52d1efe18d}</Data>
+    </EventData>
+  </Event>
+  <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+    <System>
+      <Provider Name='Microsoft-Windows-WindowsUpdateClient' Guid='{945a8954-c147-4acd-923f-40c45405a658}'/>
+      <EventID>43</EventID>
+      <Version>1</Version>
+      <Level>4</Level>
+      <Task>1</Task>
+      <Opcode>13</Opcode>
+      <Keywords>0x8000000000002008</Keywords>
+      <TimeCreated SystemTime='2026-11-20T14:15:45.4509112Z'/>
+      <EventRecordID>8495</EventRecordID>
+      <Correlation/>
+      <Execution ProcessID='976' ThreadID='5956'/>
+      <Channel>System</Channel>
+      <Computer>REDACTED-HOST</Computer>
+      <Security UserID='S-1-5-18'/>
+    </System>
+    <EventData>
+      <Data Name='updateTitle'>Update for Microsoft Defender Antivirus antimalware platform - KB4052623 (Version 4.18.26100.4) - Current Channel (Broad)</Data>
+      <Data Name='updateGuid'>{384c1ff3-d753-4745-9bae-0a94011ce5a5}</Data>
+      <Data Name='updateRevisionNumber'>200</Data>
+    </EventData>
+  </Event>
+  <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+    <System>
+      <Provider Name='Microsoft-Windows-WindowsUpdateClient' Guid='{945a8954-c147-4acd-923f-40c45405a658}'/>
+      <EventID>19</EventID>
+      <Version>1</Version>
+      <Level>4</Level>
+      <Task>1</Task>
+      <Opcode>13</Opcode>
+      <Keywords>0x8000000000000018</Keywords>
+      <TimeCreated SystemTime='2026-10-28T13:21:38.0305614Z'/>
+      <EventRecordID>8325</EventRecordID>
+      <Correlation/>
+      <Execution ProcessID='3364' ThreadID='2668'/>
+      <Channel>System</Channel>
+      <Computer>REDACTED-HOST</Computer>
+      <Security UserID='S-1-5-18'/>
+    </System>
+    <EventData>
+      <Data Name='updateTitle'>Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.463.9.0) - Current Channel (Broad)</Data>
+      <Data Name='updateGuid'>{520229de-b623-4b53-bfa8-b934d746485f}</Data>
+      <Data Name='updateRevisionNumber'>200</Data>
+      <Data Name='serviceGuid'>{7971f918-a847-4430-9279-4a52d1efe18d}</Data>
+    </EventData>
+  </Event>
+  <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+    <System>
+      <Provider Name='Microsoft-Windows-WindowsUpdateClient' Guid='{945a8954-c147-4acd-923f-40c45405a658}'/>
+      <EventID>43</EventID>
+      <Version>1</Version>
+      <Level>4</Level>
+      <Task>1</Task>
+      <Opcode>13</Opcode>
+      <Keywords>0x8000000000002008</Keywords>
+      <TimeCreated SystemTime='2026-10-27T19:45:40.6293521Z'/>
+      <EventRecordID>8320</EventRecordID>
+      <Correlation/>
+      <Execution ProcessID='3364' ThreadID='2668'/>
+      <Channel>System</Channel>
+      <Computer>REDACTED-HOST</Computer>
+      <Security UserID='S-1-5-18'/>
+    </System>
+    <EventData>
+      <Data Name='updateTitle'>Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.463.9.0) - Current Channel (Broad)</Data>
+      <Data Name='updateGuid'>{520229de-b623-4b53-bfa8-b934d746485f}</Data>
+      <Data Name='updateRevisionNumber'>200</Data>
+    </EventData>
+  </Event>
+  <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+    <System>
+      <Provider Name='Microsoft-Windows-WindowsUpdateClient' Guid='{945a8954-c147-4acd-923f-40c45405a658}'/>
+      <EventID>20</EventID>
+      <Version>1</Version>
+      <Level>2</Level>
+      <Task>1</Task>
+      <Opcode>13</Opcode>
+      <Keywords>0x8000000000000028</Keywords>
+      <TimeCreated SystemTime='2026-10-27T14:17:09.2506618Z'/>
+      <EventRecordID>8058</EventRecordID>
+      <Correlation ActivityID='{4735df58-6613-0003-5e2d-37471366dd01}'/>
+      <Execution ProcessID='3652' ThreadID='4932'/>
+      <Channel>System</Channel>
+      <Computer>REDACTED-HOST</Computer>
+      <Security UserID='S-1-5-18'/>
+    </System>
+    <EventData>
+      <Data Name='errorCode'>0x80073d02</Data>
+      <Data Name='updateTitle'>9WZDNCRFJBMP-MICROSOFT.WINDOWSSTORE</Data>
+      <Data Name='updateGuid'>{274d7427-6983-4481-9536-f29e3644a832}</Data>
+      <Data Name='updateRevisionNumber'>1</Data>
+      <Data Name='serviceGuid'>{855e8a7c-ecb4-4ca3-b045-1dfa50104289}</Data>
+    </EventData>
+  </Event>
+  <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+    <System>
+      <Provider Name='Microsoft-Windows-WindowsUpdateClient' Guid='{945a8954-c147-4acd-923f-40c45405a658}'/>
+      <EventID>43</EventID>
+      <Version>1</Version>
+      <Level>4</Level>
+      <Task>1</Task>
+      <Opcode>13</Opcode>
+      <Keywords>0x8000000000002008</Keywords>
+      <TimeCreated SystemTime='2026-10-27T14:17:09.0727468Z'/>
+      <EventRecordID>8057</EventRecordID>
+      <Correlation/>
+      <Execution ProcessID='3652' ThreadID='4932'/>
+      <Channel>System</Channel>
+      <Computer>REDACTED-HOST</Computer>
+      <Security UserID='S-1-5-18'/>
+    </System>
+    <EventData>
+      <Data Name='updateTitle'>9WZDNCRFJBMP-MICROSOFT.WINDOWSSTORE</Data>
+      <Data Name='updateGuid'>{274d7427-6983-4481-9536-f29e3644a832}</Data>
+      <Data Name='updateRevisionNumber'>1</Data>
+    </EventData>
+  </Event>
+  <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+    <System>
+      <Provider Name='Microsoft-Windows-WindowsUpdateClient' Guid='{945a8954-c147-4acd-923f-40c45405a658}'/>
+      <EventID>19</EventID>
+      <Version>1</Version>
+      <Level>4</Level>
+      <Task>1</Task>
+      <Opcode>13</Opcode>
+      <Keywords>0x8000000000000018</Keywords>
+      <TimeCreated SystemTime='2026-10-20T19:58:02.5865033Z'/>
+      <EventRecordID>7863</EventRecordID>
+      <Correlation/>
+      <Execution ProcessID='5604' ThreadID='3788'/>
+      <Channel>System</Channel>
+      <Computer>REDACTED-HOST</Computer>
+      <Security UserID='S-1-5-18'/>
+    </System>
+    <EventData>
+      <Data Name='updateTitle'>Windows 11, version 26H2</Data>
+      <Data Name='updateGuid'>{f6163648-8a06-4150-94cd-c548e29e0751}</Data>
+      <Data Name='updateRevisionNumber'>1</Data>
+      <Data Name='serviceGuid'>{8b24b027-1dee-babb-9a95-3517dfb9c552}</Data>
+    </EventData>
+  </Event>
+  <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
+    <System>
+      <Provider Name='Microsoft-Windows-WindowsUpdateClient' Guid='{945a8954-c147-4acd-923f-40c45405a658}'/>
+      <EventID>43</EventID>
+      <Version>1</Version>
+      <Level>4</Level>
+      <Task>1</Task>
+      <Opcode>13</Opcode>
+      <Keywords>0x8000000000002008</Keywords>
+      <TimeCreated SystemTime='2026-10-20T17:48:00.2009965Z'/>
+      <EventRecordID>7722</EventRecordID>
+      <Correlation/>
+      <Execution ProcessID='7188' ThreadID='2224'/>
+      <Channel>System</Channel>
+      <Computer>REDACTED-HOST</Computer>
+      <Security UserID='S-1-5-18'/>
+    </System>
+    <EventData>
+      <Data Name='updateTitle'>Windows 11, version 26H2</Data>
+      <Data Name='updateGuid'>{f6163648-8a06-4150-94cd-c548e29e0751}</Data>
+      <Data Name='updateRevisionNumber'>1</Data>
+    </EventData>
+  </Event>
+</Events>

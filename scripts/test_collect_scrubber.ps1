@@ -60,6 +60,7 @@ $sample = @'
       <Data Name='computerName'>FAKE-LAPTOP-01</Data>
       <Data Name='userName'>CORP\jdoe</Data>
       <Data Name='deviceId'>DEV-99887766</Data>
+      <Data Name='appTitle'>9P7BP5VNWKX5-MicrosoftCorporationII.QuickAssist</Data>
     </EventData>
   </Event>
   <Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'>
@@ -142,6 +143,7 @@ $mustContain = @(
     'UserID="REDACTED-SID"',
     '2026-11 Cumulative Update for Windows 11 Version 24H2 for x64-based Systems (KB5046617)',
     'Security Intelligence Update for Microsoft Defender Antivirus - KB2267602 (Version 1.421.105.0)',
+    '9P7BP5VNWKX5-MicrosoftCorporationII.QuickAssist',
     '{12345678-1234-1234-1234-123456789abc}',
     '2026-11-27T10:15:30.1234567Z',
     '0x80070643',

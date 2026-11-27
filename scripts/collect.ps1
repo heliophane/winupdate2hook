@@ -309,8 +309,14 @@ function New-ScrubContext {
     }
     foreach ($t in $domainTokens) {
         if ($t.Length -ge 3 -and $seenTokens.Add($t)) {
+            $pattern = if ($t.IndexOf('.') -lt 0 -and $t.Length -le 6) {
+                '(?i)\b' + [regex]::Escape($t) + '\b'
+            }
+            else {
+                '(?i)' + [regex]::Escape($t)
+            }
             $tokenEntries.Add([pscustomobject]@{
-                Pattern     = '(?i)' + [regex]::Escape($t)
+                Pattern     = $pattern
                 Replacement = '[REDACTED-DOMAIN]'
                 Length      = $t.Length
             })

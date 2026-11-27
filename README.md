@@ -1,0 +1,124 @@
+# winupdate2hook
+
+Short-lived Windows utility in Go that watches Windows Update installation events (`19`, `20`, `43`) and pending-reboot flags, batches multi-update runs after a quiet period, and posts one Discord webhook summary per update run (plus a confirmed post-reboot `"Update complete"` follow-up).
+
+## Features
+
+- **Single static binary:** Cross-compiled (`CGO_ENABLED=0`) for `windows/amd64` and `windows/arm64`. No daemon, service, or listening port — Task Scheduler invokes `winupdate2hook.exe run`, it checks state, posts if ready, and exits.
+- **Locale-independent XML event parsing:** Queries `wevtutil.exe` with `/f:xml /e:Events` and reads strictly from `<System>` and `<EventData>` (never localized `<RenderingInfo>` text).
+- **Quiet-period batching & lifecycle tracking:**
+  - Waits for an active install (`Event 43` without matching `19`/`20`) and a configurable quiet period (default `10m`) before posting one summary.
+  - Detects pending reboots via `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired` and `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending`.
+  - Confirms a real reboot (boot-time change with clock-drift tolerance AND cleared reboot flags) before posting `"Update complete"` (including any failures logged at startup).
+  - Handles reboots that occur before the quiet period ends, reboot flags triggered after `Event 43` with no `19`/`20` yet, additional updates arriving while awaiting reboot, one-time 24h reboot reminders, and orphan reboot flags with no update events.
+- **Color priority:** Red (`0xED4245`) for any failure with its error code, Yellow (`0xFEE75C`) when reboot is required, Green (`0x57F287`) when complete. Red always wins.
+- **Defender filtering:** Skips routine Microsoft Defender definition updates (`KB2267602`) by default while still reporting `KB2267602` failures (`Event 20`) and Defender platform updates (`KB4052623`). Configurable via `include_defender_updates`.
+- **Safe delivery & state:** Stores state atomically in `%ProgramData%\winupdate2hook\state\state.json`, advances bookmarks only after Discord returns HTTP `2xx`, handles `429` rate limits and transient errors with backoff, ignores old history on first run, and prevents overlapping runs via an exclusive file lock (`LockFileEx`).
+
+## Security Model
+
+- **Official Discord hosts only over HTTPS:** Validates webhook URLs against `discord.com`, `discordapp.com`, `ptb.discord.com`, and `canary.discord.com`.
+- **No CLI secrets:** Never passes or accepts the webhook URL on the command line or environment variables; `install.ps1` prompts with hidden input (`Read-Host -AsSecureString`), applies restrictive ACLs to `webhook.url` **before** writing the secret, and strips `Users` / `Authenticated Users` / `Everyone` access from `%ProgramData%\winupdate2hook`.
+- **Least privilege:** Defaults to `NT AUTHORITY\LOCAL SERVICE` (`S-1-5-19`), which has read access to the `System` event log and both pending-reboot registry keys.
+- **Payload & error hygiene:** Sets `"allowed_mentions": {"parse": []}` on every message, sanitizes untrusted event titles, stays within Discord's 6000-character embed budget (prioritizing failures), disables HTTP redirects, and redacts webhook URLs/tokens from all logs, errors, `doctor` output, and `state.json`.
+- **Read-only toward Windows Update:** Never alters Windows Update settings, triggers updates, or reboots the host.
+
+## Configuration & Data Layout
+
+All runtime files live under `%ProgramData%\winupdate2hook`:
+
+- `webhook.url` — Discord webhook URL (readable only by `SYSTEM`, `Administrators`, and the task account).
+- `config.json` — Non-secret JSON settings (optional; defaults apply when absent):
+
+```json
+{
+  "quiet_period": "10m",
+  "include_defender_updates": false,
+  "reboot_reminder_after": "24h",
+  "max_install_wait": "60m",
+  "discord_username": "winupdate2hook",
+  "http_timeout": "15s",
+  "display_name": "",
+  "log_channels": ["System"]
+}
+```
+
+- `state\state.json` — Event bookmarks (`EventRecordID` per channel), pending reboot state, and redacted retry status.
+- `state\run.lock` — Non-blocking exclusive lock file preventing overlapping runs.
+
+## CLI Usage
+
+```powershell
+winupdate2hook.exe run [--dry-run] [--data-dir <path>]
+winupdate2hook.exe doctor [--send-test] [--data-dir <path>]
+winupdate2hook.exe version
+```
+
+- `run --dry-run` evaluates current events and prints the resulting action and Discord JSON payload without acquiring the lock, updating `state.json`, or posting to Discord.
+- `doctor` prints a secret-free report covering OS version, config, redacted webhook ID, DACLs, `System` channel readability, pending reboot keys, state summary, and `\winupdate2hook\` scheduled tasks. Add `--send-test` to send one test embed.
+
+## Installation & Uninstallation (Windows)
+
+Run from an **elevated Administrator PowerShell** session:
+
+```powershell
+# Install (prompts for Discord webhook URL with hidden input)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -BinaryPath .\dist\winupdate2hook-windows-amd64.exe
+
+# Uninstall tasks and Program Files binary (keeps %ProgramData%\winupdate2hook)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Uninstall
+
+# Uninstall everything including %ProgramData%\winupdate2hook
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Uninstall -Purge
+```
+
+The installer registers three scheduled tasks under `\winupdate2hook\` configured to run on battery power and when a scheduled start is missed:
+1. `OnUpdateEvent` — triggers on `Microsoft-Windows-WindowsUpdateClient` Event IDs `19` and `20` in `System` (`10m` delay).
+2. `OnStartup` — triggers `2m` after boot to detect post-reboot completion or startup failures.
+3. `PeriodicRetry` — triggers every `5m` to flush quiet periods and retry failed deliveries.
+
+## Building & Testing Locally (Docker)
+
+```sh
+make check   # runs go vet (linux, windows/amd64, windows/arm64), go test -race, and Windows cross-builds
+```
+
+> **Note:** Local Docker runs on Linux (`golang:1.27` Debian image) and verifies cross-compilation and unit tests only; it does not verify Windows APIs or Task Scheduler behavior.
+
+## Testing on a Real Windows PC or VM
+
+1. **Build or download** `winupdate2hook-windows-amd64.exe` (or `arm64` for ARM64 VMs/PCs).
+2. **Verify diagnostics first (optional, no changes to system):**
+   ```powershell
+   .\winupdate2hook.exe version
+   .\winupdate2hook.exe run --dry-run --data-dir C:\Temp\w2h-test
+   ```
+3. **Install as Administrator:**
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -BinaryPath .\winupdate2hook.exe
+   ```
+4. **Verify permissions, scheduled tasks, and Discord delivery:**
+   ```powershell
+   & "$env:ProgramFiles\winupdate2hook\winupdate2hook.exe" doctor --send-test
+   ```
+   Confirm one blurple test embed arrives in Discord, `webhook.url` lists no `Users` / `Everyone` / `Authenticated Users` ACEs, and `%ProgramData%\winupdate2hook\state\state.json` was created by `LOCAL SERVICE`.
+5. **Exercise a real Windows Update cycle:**
+   - Install a real Windows Update or Microsoft Store update via **Settings → Windows Update** (or trigger a reboot-requiring cumulative update).
+   - After the `10m` quiet period (or immediate check after the quiet period via `Start-ScheduledTask -TaskPath '\winupdate2hook\' -TaskName 'PeriodicRetry'`), confirm one summary embed arrives (green, yellow if reboot is required, or red with error code on failure).
+   - If reboot was required, reboot the VM and verify the `OnStartup` task sends one `"Update complete"` follow-up after reboot flags clear.
+6. **Clean up when done:**
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Uninstall -Purge
+   ```
+
+## Windows Verification Status
+
+### Verified on Windows (Real Windows 11 Pro 26H2 VM & GitHub Actions `windows-latest`)
+- Windows 11 Pro 26H2 (`collect.ps1`): confirmed `System` channel holds Events `19`, `20`, `43`, verified exact `<EventData>` field names (`updateTitle`, `updateGuid`, `updateRevisionNumber`, `serviceGuid`, `errorCode`), zero-match `<Events>\r\n</Events>` output, `System` SDDL allowing `Service` (`SU`), and registry `ProductName="Windows 10 Pro"` quirk at build `26300`.
+- `windows-latest` CI (Windows Server 2025): `go vet`, `go test -race`, `version`, and `collect.ps1` + scrubber tests under both Windows PowerShell 5.1 and PowerShell 7.
+
+### Not Yet Verified on Real Windows
+- End-to-end live Discord delivery (`doctor --send-test` and real Windows Update summary posts) against a real Discord webhook.
+- Real Windows Update reboot-required registry keys (`RebootRequired` / `RebootPending`) during an actual pending cumulative update and their clearing after reboot, including `OnUpdateEvent` (`19`/`20`) and `OnStartup` task triggers on a real PC/VM.
+- Non-empty `ScheduledTask` execution of the new `install.ps1` + `LOCAL SERVICE` + `run --dry-run` + `doctor` workflow in CI and on a Windows 11 Pro ARM64/x64 host.
+- `windows/arm64` `.exe` execution on native ARM64 Windows hardware (cross-compile verified only).
