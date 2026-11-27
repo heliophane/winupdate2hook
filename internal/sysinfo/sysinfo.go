@@ -90,6 +90,72 @@ type TaskStatus struct {
 	LastResult string
 }
 
+// ParseSchtasksList parses `schtasks.exe /Query /FO LIST /V` output and returns tasks
+// whose TaskName begins with folder (case-insensitive). Using LIST format avoids CSV
+// quoting bugs caused by unrelated Windows tasks containing unescaped double quotes.
+func ParseSchtasksList(raw []byte, folder string) []TaskStatus {
+	text := strings.TrimPrefix(string(raw), "\xef\xbb\xbf")
+	lines := strings.Split(text, "\n")
+
+	prefix := strings.ToLower(strings.TrimSpace(folder))
+	var tasks []TaskStatus
+	seen := make(map[string]struct{})
+	current := map[string]string{}
+
+	flushBlock := func() {
+		if len(current) == 0 {
+			return
+		}
+		block := current
+		current = map[string]string{}
+
+		name := strings.TrimSpace(block["taskname"])
+		if name == "" {
+			return
+		}
+		if prefix != "" && !strings.HasPrefix(strings.ToLower(name), prefix) {
+			return
+		}
+		key := strings.ToLower(name)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		tasks = append(tasks, TaskStatus{
+			Name:       name,
+			Exists:     true,
+			State:      strings.TrimSpace(block["status"]),
+			Account:    strings.TrimSpace(block["run as user"]),
+			LastRun:    strings.TrimSpace(block["last run time"]),
+			LastResult: strings.TrimSpace(block["last result"]),
+		})
+	}
+
+	for _, rawLine := range lines {
+		line := strings.TrimRight(rawLine, "\r")
+		if strings.TrimSpace(line) == "" {
+			flushBlock()
+			continue
+		}
+		// Indented lines are continuations of previous multi-line fields (e.g. Comment).
+		if line[0] == ' ' || line[0] == '\t' {
+			continue
+		}
+		colonIdx := strings.IndexByte(line, ':')
+		if colonIdx <= 0 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(line[:colonIdx]))
+		val := strings.TrimSpace(line[colonIdx+1:])
+		if key == "hostname" && current["taskname"] != "" {
+			flushBlock()
+		}
+		current[key] = val
+	}
+	flushBlock()
+	return tasks
+}
+
 // Inspector provides read-only host inspection used by the engine and doctor command.
 type Inspector interface {
 	Hostname() (string, error)

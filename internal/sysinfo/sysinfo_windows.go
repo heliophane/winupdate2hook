@@ -5,10 +5,8 @@ package sysinfo
 import (
 	"bytes"
 	"context"
-	"encoding/csv"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -225,7 +223,7 @@ func inspectTasks(ctx context.Context, folder string) ([]TaskStatus, error) {
 		schtasks = filepath.Join(root, "System32", "schtasks.exe")
 	}
 
-	cmd := exec.CommandContext(ctx, schtasks, "/Query", "/FO", "CSV", "/V")
+	cmd := exec.CommandContext(ctx, schtasks, "/Query", "/FO", "LIST", "/V")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -237,63 +235,5 @@ func inspectTasks(ctx context.Context, folder string) ([]TaskStatus, error) {
 		return nil, fmt.Errorf("schtasks query failed: %w", err)
 	}
 
-	r := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(stdout.Bytes(), []byte{0xEF, 0xBB, 0xBF})))
-	header, err := r.Read()
-	if err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("parse schtasks CSV header: %w", err)
-	}
-
-	idx := make(map[string]int, len(header))
-	for i, col := range header {
-		idx[strings.ToLower(strings.TrimSpace(col))] = i
-	}
-
-	prefix := strings.ToLower(strings.TrimSpace(folder))
-	var tasks []TaskStatus
-	seen := make(map[string]struct{})
-
-	for {
-		rec, err := r.Read()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("parse schtasks CSV row: %w", err)
-		}
-
-		name := csvField(rec, idx, "taskname")
-		if name == "" || strings.EqualFold(name, "TaskName") {
-			continue
-		}
-		if prefix != "" && !strings.HasPrefix(strings.ToLower(name), prefix) {
-			continue
-		}
-		key := strings.ToLower(name)
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-
-		tasks = append(tasks, TaskStatus{
-			Name:       name,
-			Exists:     true,
-			State:      csvField(rec, idx, "status"),
-			Account:    csvField(rec, idx, "run as user"),
-			LastRun:    csvField(rec, idx, "last run time"),
-			LastResult: csvField(rec, idx, "last result"),
-		})
-	}
-
-	return tasks, nil
-}
-
-func csvField(rec []string, idx map[string]int, col string) string {
-	pos, ok := idx[col]
-	if !ok || pos < 0 || pos >= len(rec) {
-		return ""
-	}
-	return strings.TrimSpace(rec[pos])
+	return ParseSchtasksList(stdout.Bytes(), folder), nil
 }

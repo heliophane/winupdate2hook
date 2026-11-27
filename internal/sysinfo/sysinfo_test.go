@@ -102,3 +102,41 @@ func TestSystemInspectorPortableAndWindowsRuntime(t *testing.T) {
 		}
 	}
 }
+
+func TestParseSchtasksListHandlesQuotesAndFiltersFolder(t *testing.T) {
+	raw := []byte("\xef\xbb\xbf" + `
+Folder: \Microsoft\Windows\SomeTask
+HostName:                             TESTHOST
+TaskName:                             \Microsoft\Windows\SomeTask\QuotedTask
+Status:                               Ready
+Task To Run:                          "C:\Program Files\App\app.exe" --arg="brokenquote
+Comment:                              Multi-line "unbalanced" quote
+  continued line with Status: Fake
+Run As User:                          SYSTEM
+
+Folder: \winupdate2hook
+HostName:                             TESTHOST
+TaskName:                             \winupdate2hook\OnUpdateEvent
+Status:                               Ready
+Last Run Time:                        N/A
+Last Result:                          0
+Run As User:                          LOCAL SERVICE
+
+HostName:                             TESTHOST
+TaskName:                             \winupdate2hook\PeriodicRetry
+Status:                               Ready
+Last Run Time:                        11/27/2026 4:05:00 PM
+Last Result:                          0
+Run As User:                          LOCAL SERVICE
+`)
+	tasks := ParseSchtasksList(raw, `\winupdate2hook\`)
+	if len(tasks) != 2 {
+		t.Fatalf("len(tasks) = %d, want 2: %#v", len(tasks), tasks)
+	}
+	if tasks[0].Name != `\winupdate2hook\OnUpdateEvent` || tasks[0].Account != "LOCAL SERVICE" || tasks[0].State != "Ready" {
+		t.Fatalf("unexpected task[0]: %#v", tasks[0])
+	}
+	if tasks[1].Name != `\winupdate2hook\PeriodicRetry` || tasks[1].LastResult != "0" {
+		t.Fatalf("unexpected task[1]: %#v", tasks[1])
+	}
+}
