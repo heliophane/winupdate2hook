@@ -111,11 +111,41 @@ func TestStoreConcurrentWritesRaceSafe(t *testing.T) {
 			if err := store.Save(st); err != nil {
 				t.Errorf("Save(%d): %v", id, err)
 			}
+			if _, _, err := store.Load(); err != nil {
+				t.Errorf("Load(%d): %v", id, err)
+			}
 		}(i)
 	}
 	wg.Wait()
 
 	got, exists, err := store.Load()
+	if err != nil || !exists || !got.Initialized {
+		t.Fatalf("final Load() = (%#v, %v, %v)", got, exists, err)
+	}
+}
+
+func TestStoreConcurrentSeparateInstances(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			st := NewStore(path)
+			if err := st.Save(State{
+				Initialized: true,
+				Channels: map[string]ChannelBookmark{
+					"System": {LastRecordID: uint64(id + 10)},
+				},
+			}); err != nil {
+				t.Errorf("separate Save(%d): %v", id, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	got, exists, err := NewStore(path).Load()
 	if err != nil || !exists || !got.Initialized {
 		t.Fatalf("final Load() = (%#v, %v, %v)", got, exists, err)
 	}

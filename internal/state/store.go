@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
@@ -52,6 +53,7 @@ type State struct {
 
 // Store reads and atomically writes State to a JSON file.
 type Store struct {
+	mu   sync.Mutex
 	path string
 }
 
@@ -65,6 +67,8 @@ func (s *Store) Load() (State, bool, error) {
 	if s.path == "" {
 		return State{}, false, errors.New("state file path is empty")
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	raw, err := os.ReadFile(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -90,6 +94,8 @@ func (s *Store) Save(st State) error {
 	if s.path == "" {
 		return errors.New("state file path is empty")
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if st.SchemaVersion == 0 {
 		st.SchemaVersion = CurrentSchemaVersion
 	}
