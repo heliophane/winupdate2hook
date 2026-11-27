@@ -59,17 +59,32 @@ winupdate2hook.exe version
 
 ## Installation & Uninstallation (Windows)
 
-Run from an **elevated Administrator PowerShell** session:
+Run from an **elevated Administrator PowerShell** session.
+
+### Install directly from a GitHub Release (recommended for servers & VMs)
+
+Download `install.ps1` from a GitHub Release, then run it. When no local executable is alongside it, `install.ps1` detects `amd64` or `arm64` automatically, downloads the matching binary and `SHA256SUMS.txt` from GitHub Releases, verifies the SHA-256 checksum, and installs:
 
 ```powershell
-# Install (prompts for Discord webhook URL with hidden input)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -BinaryPath .\dist\winupdate2hook-windows-amd64.exe
+# Download install.ps1 from the latest release (or replace latest/download with download/<tag> for a pinned release/prerelease)
+Invoke-WebRequest -UseBasicParsing -Uri https://github.com/heliophane/winupdate2hook/releases/latest/download/install.ps1 -OutFile install.ps1
 
+# Install (downloads & SHA-256 verifies the matching binary, then prompts for the Discord webhook URL)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Optional overrides:
+- **Pin a specific release or prerelease:** `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.1.0-rc1`
+- **Install from a local binary (offline):** `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -BinaryPath .\winupdate2hook-windows-amd64.exe`
+
+### Uninstall
+
+```powershell
 # Uninstall tasks and Program Files binary (keeps %ProgramData%\winupdate2hook)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Uninstall
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall
 
 # Uninstall everything including %ProgramData%\winupdate2hook
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Uninstall -Purge
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall -Purge
 ```
 
 The installer registers three scheduled tasks under `\winupdate2hook\` configured to run on battery power and when a scheduled start is missed:
@@ -87,38 +102,32 @@ make check   # runs go vet (linux, windows/amd64, windows/arm64), go test -race,
 
 ## Testing on a Real Windows PC or VM
 
-1. **Build or download** `winupdate2hook-windows-amd64.exe` (or `arm64` for ARM64 VMs/PCs).
-2. **Verify diagnostics first (optional, no changes to system):**
+1. **Install as Administrator** from GitHub Releases (or pass `-BinaryPath` to a local `winupdate2hook-windows-amd64.exe` / `arm64.exe`):
    ```powershell
-   .\winupdate2hook.exe version
-   .\winupdate2hook.exe run --dry-run --data-dir C:\Temp\w2h-test
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
    ```
-3. **Install as Administrator:**
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -BinaryPath .\winupdate2hook.exe
-   ```
-4. **Verify permissions, scheduled tasks, and Discord delivery:**
+2. **Verify permissions, scheduled tasks, and Discord delivery:**
    ```powershell
    & "$env:ProgramFiles\winupdate2hook\winupdate2hook.exe" doctor --send-test
    ```
    Confirm one blurple test embed arrives in Discord, `webhook.url` lists no `Users` / `Everyone` / `Authenticated Users` ACEs, and `%ProgramData%\winupdate2hook\state\state.json` was created by `LOCAL SERVICE`.
-5. **Exercise a real Windows Update cycle:**
+3. **Exercise a real Windows Update cycle:**
    - Install a real Windows Update or Microsoft Store update via **Settings → Windows Update** (or trigger a reboot-requiring cumulative update).
    - After the `10m` quiet period (or immediate check after the quiet period via `Start-ScheduledTask -TaskPath '\winupdate2hook\' -TaskName 'PeriodicRetry'`), confirm one summary embed arrives (green, yellow if reboot is required, or red with error code on failure).
    - If reboot was required, reboot the VM and verify the `OnStartup` task sends one `"Update complete"` follow-up after reboot flags clear.
-6. **Clean up when done:**
+4. **Clean up when done:**
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Uninstall -Purge
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Uninstall -Purge
    ```
 
 ## Windows Verification Status
 
 ### Verified on Windows (Real Windows 11 Pro 26H2 VM & GitHub Actions `windows-latest`)
 - Windows 11 Pro 26H2 (`collect.ps1`): confirmed `System` channel holds Events `19`, `20`, `43`, verified exact `<EventData>` field names (`updateTitle`, `updateGuid`, `updateRevisionNumber`, `serviceGuid`, `errorCode`), zero-match `<Events>\r\n</Events>` output, `System` SDDL allowing `Service` (`SU`), and registry `ProductName="Windows 10 Pro"` quirk at build `26300`.
-- `windows-latest` CI (Windows Server 2025): `go vet`, `go test -race`, `version`, and `collect.ps1` + scrubber tests under both Windows PowerShell 5.1 and PowerShell 7.
+- `windows-latest` CI (Windows Server 2025): `go vet`, `go test -race`, `version`, `collect.ps1` + scrubber tests and `install.ps1` helper tests under both Windows PowerShell 5.1 and PowerShell 7, `run --dry-run`, `doctor`, end-to-end `install.ps1` under `NT AUTHORITY\LOCAL SERVICE` (`PeriodicRetry` baseline initialization, strict `webhook.url` ACLs, 3 registered tasks), `-Uninstall`, and `-Uninstall -Purge`.
 
 ### Not Yet Verified on Real Windows
 - End-to-end live Discord delivery (`doctor --send-test` and real Windows Update summary posts) against a real Discord webhook.
 - Real Windows Update reboot-required registry keys (`RebootRequired` / `RebootPending`) during an actual pending cumulative update and their clearing after reboot, including `OnUpdateEvent` (`19`/`20`) and `OnStartup` task triggers on a real PC/VM.
-- Non-empty `ScheduledTask` execution of the new `install.ps1` + `LOCAL SERVICE` + `run --dry-run` + `doctor` workflow in CI and on a Windows 11 Pro ARM64/x64 host.
+- GitHub Releases download path inside `install.ps1` against a published GitHub Release (`SHA256SUMS.txt` + `.exe` download).
 - `windows/arm64` `.exe` execution on native ARM64 Windows hardware (cross-compile verified only).

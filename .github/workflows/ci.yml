@@ -45,6 +45,17 @@ jobs:
           test -s dist/winupdate2hook-windows-amd64.exe
           test -s dist/winupdate2hook-windows-arm64.exe
 
+      - name: Verify installer release version anchor
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          src = Path("scripts/install.ps1").read_text(encoding="utf-8")
+          needle = "$script:DefaultReleaseVersion = 'latest'"
+          count = src.count(needle)
+          assert count == 1, f"Expected 1 occurrence of {needle!r}, found {count}"
+          print("PASS: install.ps1 release version anchor verified")
+          PY
+
   windows:
     name: Windows tests, exe version & collect.ps1 verification
     runs-on: windows-latest
@@ -112,7 +123,7 @@ jobs:
             throw "Expected Windows PowerShell 5.x, got $($PSVersionTable.PSVersion)"
           }
 
-          foreach ($scriptPath in @('.\scripts\collect.ps1', '.\scripts\test_collect_scrubber.ps1', '.\scripts\install.ps1')) {
+          foreach ($scriptPath in @('.\scripts\collect.ps1', '.\scripts\test_collect_scrubber.ps1', '.\scripts\install.ps1', '.\scripts\test_install_script.ps1')) {
             $tokens = $null
             $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $scriptPath).Path, [ref]$tokens, [ref]$errors)
@@ -122,6 +133,9 @@ jobs:
           }
 
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test_collect_scrubber.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\test_install_script.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $outFile = Join-Path $env:RUNNER_TEMP ("collect-ps51-" + [guid]::NewGuid().ToString('N') + ".txt")
@@ -182,7 +196,7 @@ jobs:
             throw "Expected PowerShell 7+, got $($PSVersionTable.PSVersion)"
           }
 
-          foreach ($scriptPath in @('.\scripts\collect.ps1', '.\scripts\test_collect_scrubber.ps1', '.\scripts\install.ps1')) {
+          foreach ($scriptPath in @('.\scripts\collect.ps1', '.\scripts\test_collect_scrubber.ps1', '.\scripts\install.ps1', '.\scripts\test_install_script.ps1')) {
             $tokens = $null
             $errors = $null
             [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $scriptPath).Path, [ref]$tokens, [ref]$errors)
@@ -192,6 +206,9 @@ jobs:
           }
 
           pwsh -NoProfile -File .\scripts\test_collect_scrubber.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          pwsh -NoProfile -File .\scripts\test_install_script.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $outFile = Join-Path $env:RUNNER_TEMP ("collect-ps7-" + [guid]::NewGuid().ToString('N') + ".txt")

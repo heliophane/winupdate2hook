@@ -19,7 +19,12 @@
     When combined with -Uninstall, also deletes %ProgramData%\winupdate2hook (config, webhook, state).
 
 .PARAMETER BinaryPath
-    Path to winupdate2hook.exe. Defaults to .\winupdate2hook.exe or dist\winupdate2hook-windows-<arch>.exe.
+    Path to winupdate2hook.exe. When omitted, checks local paths first and otherwise downloads the
+    matching architecture binary from GitHub Releases and verifies its SHA-256 checksum.
+
+.PARAMETER Version
+    Release tag to download from GitHub Releases (for example 'v0.1.0-rc1' or 'latest') when no
+    local binary is present or when explicitly specified.
 
 .PARAMETER Account
     Scheduled task service account: 'NT AUTHORITY\LOCAL SERVICE' (default) or 'NT AUTHORITY\SYSTEM'.
@@ -36,6 +41,7 @@ param(
     [switch]$Uninstall,
     [switch]$Purge,
     [string]$BinaryPath = '',
+    [string]$Version = '',
     [string]$Account = 'NT AUTHORITY\LOCAL SERVICE',
     [string]$WebhookFile = '',
     [switch]$SkipBaseline
@@ -44,6 +50,10 @@ param(
 #Requires -RunAsAdministrator
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+$script:ReleaseRepo = 'heliophane/winupdate2hook'
+$script:DefaultReleaseVersion = 'latest'
+$script:InstallerScriptDir = if (-not [string]::IsNullOrEmpty($PSCommandPath)) { Split-Path -Parent $PSCommandPath } else { '' }
 
 function Assert-Elevated {
     $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
@@ -161,37 +171,253 @@ function Read-WebhookSecret {
     return $raw
 }
 
+function Get-TargetArch {
+    param(
+        [string]$ProcessorArch = $env:PROCESSOR_ARCHITECTURE,
+        [string]$Wow64Arch = $env:PROCESSOR_ARCHITEW6432
+    )
+
+    $raw = if (-not [string]::IsNullOrWhiteSpace($Wow64Arch)) { $Wow64Arch } else { $ProcessorArch }
+    $norm = if ($null -ne $raw) { $raw.Trim().ToUpperInvariant() } else { '' }
+    switch ($norm) {
+        'ARM64' { return 'arm64' }
+        'AMD64' { return 'amd64' }
+        default { throw "Unsupported Windows processor architecture '$raw'. Supported architectures: amd64, arm64." }
+    }
+}
+
+function Get-ReleaseAssetUrls {
+    param(
+        [string]$Version = '',
+        [Parameter(Mandatory = $true)]
+        [string]$Arch,
+        [string]$Repo = $script:ReleaseRepo
+    )
+
+    $normArch = $Arch.Trim().ToLowerInvariant()
+    if ($normArch -notin @('amd64', 'arm64')) {
+        throw "Unsupported architecture '$Arch'. Expected 'amd64' or 'arm64'."
+    }
+
+    if ([string]::IsNullOrWhiteSpace($Repo) -or $Repo -notmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$') {
+        throw "Invalid GitHub repository slug '$Repo'."
+    }
+
+    $effective = if (-not [string]::IsNullOrWhiteSpace($Version)) { $Version.Trim() } else { $script:DefaultReleaseVersion }
+    if ($effective -match '[\s\p{C}]') {
+        throw "Invalid release version '$effective'."
+    }
+
+    $baseUrl = $null
+    if ($effective.Equals('latest', [System.StringComparison]::OrdinalIgnoreCase)) {
+        $effective = 'latest'
+        $baseUrl = "https://github.com/$Repo/releases/latest/download"
+    }
+    elseif ($effective -cmatch '^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$') {
+        $baseUrl = "https://github.com/$Repo/releases/download/$effective"
+    }
+    else {
+        throw "Invalid release version '$effective'. Expected 'latest' or a tag like 'v0.1.0' or 'v0.1.0-rc1'."
+    }
+
+    $assetName = "winupdate2hook-windows-$normArch.exe"
+    return [pscustomobject]@{
+        Version      = $effective
+        AssetName    = $assetName
+        BinaryUrl    = "$baseUrl/$assetName"
+        ChecksumsUrl = "$baseUrl/SHA256SUMS.txt"
+    }
+}
+
+function Get-ExpectedSha256FromSums {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$SumsContent,
+        [Parameter(Mandatory = $true)]
+        [string]$FileName
+    )
+
+    $cleanContent = $SumsContent.TrimStart([char]0xFEFF)
+    $targetName = $FileName.Trim()
+    $matchedHashes = New-Object System.Collections.Generic.List[string]
+    $lines = $cleanContent -split "\r?\n"
+
+    foreach ($line in $lines) {
+        if ([string]::IsNullOrWhiteSpace($line)) {
+            continue
+        }
+        if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?([^\r\n]+?)\s*$') {
+            $hash = $Matches[1].ToLowerInvariant()
+            $entryName = $Matches[2].Trim()
+            if ($entryName.StartsWith('./')) {
+                $entryName = $entryName.Substring(2)
+            }
+            if ($entryName.Equals($targetName, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $matchedHashes.Add($hash)
+            }
+        }
+    }
+
+    if ($matchedHashes.Count -eq 0) {
+        throw "Checksum entry for '$FileName' was not found in SHA256SUMS.txt."
+    }
+
+    $firstHash = $matchedHashes[0]
+    foreach ($h in $matchedHashes) {
+        if ($h -ne $firstHash) {
+            throw "Conflicting SHA-256 checksum entries found for '$FileName' in SHA256SUMS.txt."
+        }
+    }
+
+    return $firstHash
+}
+
+function Assert-FileSha256Match {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$FilePath,
+        [Parameter(Mandatory = $true)]
+        [string]$ExpectedHash
+    )
+
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        throw "Cannot verify checksum; file not found: '$FilePath'."
+    }
+
+    $expected = $ExpectedHash.Trim().ToLowerInvariant()
+    if ($expected -notmatch '^[0-9a-f]{64}$') {
+        throw "Invalid expected SHA-256 hash '$ExpectedHash'."
+    }
+
+    $actual = (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) {
+        throw "SHA-256 verification failed for '$FilePath'. Expected $expected, got $actual."
+    }
+}
+
+function Invoke-ReleaseBinaryDownload {
+    param(
+        [string]$Version = '',
+        [Parameter(Mandatory = $true)]
+        [string]$Arch
+    )
+
+    if ($PSVersionTable.ContainsKey('PSEdition') -and $PSVersionTable.PSEdition -eq 'Desktop') {
+        $secProto = [System.Net.ServicePointManager]::SecurityProtocol
+        $secProto = $secProto -bor [System.Net.SecurityProtocolType]::Tls12
+        if ([System.Enum]::GetNames([System.Net.SecurityProtocolType]) -contains 'Tls13') {
+            $secProto = $secProto -bor [System.Net.SecurityProtocolType]::Tls13
+        }
+        [System.Net.ServicePointManager]::SecurityProtocol = $secProto
+    }
+
+    $urls = Get-ReleaseAssetUrls -Version $Version -Arch $Arch
+    $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("winupdate2hook-dl-" + [guid]::NewGuid().ToString('N'))
+    [void](New-Item -ItemType Directory -Path $tempDir -Force)
+
+    $sumsPath = Join-Path $tempDir 'SHA256SUMS.txt'
+    $exePath = Join-Path $tempDir $urls.AssetName
+    $prevProgress = $ProgressPreference
+
+    try {
+        $ProgressPreference = 'SilentlyContinue'
+
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $urls.ChecksumsUrl -OutFile $sumsPath -ErrorAction Stop
+        }
+        catch {
+            $hint = ''
+            if ($urls.Version -eq 'latest') {
+                $hint = " Note: GitHub's 'latest' release URL ignores prereleases; if only a prerelease exists, re-run with -Version <tag> or -BinaryPath <local-exe>."
+            }
+            throw "Failed to download checksums from $($urls.ChecksumsUrl): $($_.Exception.Message).$hint"
+        }
+
+        $sumsContent = [System.IO.File]::ReadAllText($sumsPath, [System.Text.Encoding]::UTF8)
+        $expectedHash = Get-ExpectedSha256FromSums -SumsContent $sumsContent -FileName $urls.AssetName
+
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $urls.BinaryUrl -OutFile $exePath -ErrorAction Stop
+        }
+        catch {
+            throw "Failed to download binary from $($urls.BinaryUrl): $($_.Exception.Message)"
+        }
+
+        if (-not (Test-Path -LiteralPath $exePath -PathType Leaf) -or (Get-Item -LiteralPath $exePath).Length -le 0) {
+            throw "Downloaded binary '$exePath' is missing or empty."
+        }
+
+        Assert-FileSha256Match -FilePath $exePath -ExpectedHash $expectedHash
+        Write-Host "Downloaded $($urls.AssetName) ($($urls.Version)) and verified SHA-256."
+
+        return [pscustomobject]@{
+            Path    = $exePath
+            TempDir = $tempDir
+        }
+    }
+    catch {
+        Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+        throw
+    }
+    finally {
+        $ProgressPreference = $prevProgress
+    }
+}
+
 function Resolve-BinarySourcePath {
     param(
-        [string]$ExplicitPath
+        [string]$ExplicitPath = '',
+        [string]$Version = '',
+        [switch]$NoDownload
     )
+
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath) -and -not [string]::IsNullOrWhiteSpace($Version)) {
+        throw 'Specify either -BinaryPath or -Version, not both.'
+    }
 
     if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
         $resolved = (Resolve-Path -LiteralPath $ExplicitPath).Path
         if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
             throw "BinaryPath '$ExplicitPath' is not a file."
         }
-        return $resolved
-    }
-
-    $scriptDir = Split-Path -Parent $PSCommandPath
-    $repoRoot = Split-Path -Parent $scriptDir
-    $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
-
-    $candidates = @(
-        (Join-Path $PWD.Path 'winupdate2hook.exe'),
-        (Join-Path $scriptDir 'winupdate2hook.exe'),
-        (Join-Path $repoRoot "dist\winupdate2hook-windows-$arch.exe"),
-        (Join-Path $repoRoot 'dist\winupdate2hook.exe')
-    )
-
-    foreach ($c in $candidates) {
-        if (Test-Path -LiteralPath $c -PathType Leaf) {
-            return (Resolve-Path -LiteralPath $c).Path
+        return [pscustomobject]@{
+            Path    = $resolved
+            TempDir = ''
         }
     }
 
-    throw 'Could not locate winupdate2hook.exe. Pass -BinaryPath <path-to-exe>.'
+    $arch = Get-TargetArch
+
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        $candidates = New-Object System.Collections.Generic.List[string]
+        $candidates.Add((Join-Path $PWD.Path 'winupdate2hook.exe'))
+        $candidates.Add((Join-Path $PWD.Path "winupdate2hook-windows-$arch.exe"))
+        if (-not [string]::IsNullOrWhiteSpace($script:InstallerScriptDir)) {
+            $candidates.Add((Join-Path $script:InstallerScriptDir 'winupdate2hook.exe'))
+            $candidates.Add((Join-Path $script:InstallerScriptDir "winupdate2hook-windows-$arch.exe"))
+            $repoRoot = Split-Path -Parent $script:InstallerScriptDir
+            if (-not [string]::IsNullOrWhiteSpace($repoRoot)) {
+                $candidates.Add((Join-Path $repoRoot "dist\winupdate2hook-windows-$arch.exe"))
+                $candidates.Add((Join-Path $repoRoot 'dist\winupdate2hook.exe'))
+            }
+        }
+
+        foreach ($c in $candidates) {
+            if (Test-Path -LiteralPath $c -PathType Leaf) {
+                return [pscustomobject]@{
+                    Path    = (Resolve-Path -LiteralPath $c).Path
+                    TempDir = ''
+                }
+            }
+        }
+    }
+
+    if ($NoDownload) {
+        throw 'Could not locate winupdate2hook.exe locally. Pass -BinaryPath <path-to-exe>.'
+    }
+
+    return Invoke-ReleaseBinaryDownload -Version $Version -Arch $arch
 }
 
 function Set-RestrictedDirectoryACL {
@@ -346,66 +572,71 @@ function Remove-ScheduledTasksAndFolder {
     }
 }
 
-Assert-Elevated
+if ($MyInvocation.InvocationName -ne '.') {
+    Assert-Elevated
 
-$programFilesDir = Join-Path $env:ProgramFiles 'winupdate2hook'
-$programDataDir = Join-Path $env:ProgramData 'winupdate2hook'
+    $programFilesDir = Join-Path $env:ProgramFiles 'winupdate2hook'
+    $programDataDir = Join-Path $env:ProgramData 'winupdate2hook'
 
-if ($Uninstall) {
-    Remove-ScheduledTasksAndFolder
+    if ($Uninstall) {
+        Remove-ScheduledTasksAndFolder
 
-    if (Test-Path -LiteralPath $programFilesDir) {
-        Remove-Item -LiteralPath $programFilesDir -Recurse -Force
-    }
-
-    if ($Purge) {
-        if (Test-Path -LiteralPath $programDataDir) {
-            Remove-Item -LiteralPath $programDataDir -Recurse -Force
+        if (Test-Path -LiteralPath $programFilesDir) {
+            Remove-Item -LiteralPath $programFilesDir -Recurse -Force
         }
-        Write-Host "Uninstalled winupdate2hook and purged $programDataDir."
+
+        if ($Purge) {
+            if (Test-Path -LiteralPath $programDataDir) {
+                Remove-Item -LiteralPath $programDataDir -Recurse -Force
+            }
+            Write-Host "Uninstalled winupdate2hook and purged $programDataDir."
+        }
+        else {
+            Write-Host "Uninstalled scheduled tasks and $programFilesDir."
+            Write-Host "Preserved $programDataDir (configuration, webhook, and state). Re-run with -Uninstall -Purge to remove it."
+        }
+        return
     }
-    else {
-        Write-Host "Uninstalled scheduled tasks and $programFilesDir."
-        Write-Host "Preserved $programDataDir (configuration, webhook, and state). Re-run with -Uninstall -Purge to remove it."
-    }
-    return
-}
 
-$taskAccount = Resolve-TaskAccount -RawAccount $Account
-$srcExe = Resolve-BinarySourcePath -ExplicitPath $BinaryPath
-$webhookSecret = Read-WebhookSecret -FilePath $WebhookFile
+    $taskAccount = Resolve-TaskAccount -RawAccount $Account
+    $resolvedBinary = $null
+    $webhookSecret = $null
 
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-$installedExe = Join-Path $programFilesDir 'winupdate2hook.exe'
-$configFile = Join-Path $programDataDir 'config.json'
-$webhookOutFile = Join-Path $programDataDir 'webhook.url'
-$stateDir = Join-Path $programDataDir 'state'
-$stateFile = Join-Path $stateDir 'state.json'
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $installedExe = Join-Path $programFilesDir 'winupdate2hook.exe'
+    $configFile = Join-Path $programDataDir 'config.json'
+    $webhookOutFile = Join-Path $programDataDir 'webhook.url'
+    $stateDir = Join-Path $programDataDir 'state'
+    $stateFile = Join-Path $stateDir 'state.json'
 
-try {
-    # 1. Install executable with locked-down Program Files ACLs (Users read+execute only).
-    [void](New-Item -ItemType Directory -Path $programFilesDir -Force)
-    Copy-Item -LiteralPath $srcExe -Destination $installedExe -Force
-    Set-RestrictedDirectoryACL -Path $programFilesDir -TaskAccountSID $taskAccount.SID -TaskRights ([System.Security.AccessControl.FileSystemRights]::ReadAndExecute) -AllowUsersReadExecute
-    Set-RestrictedFileACL -Path $installedExe -TaskAccountSID $taskAccount.SID -TaskRights ([System.Security.AccessControl.FileSystemRights]::ReadAndExecute) -AllowUsersReadExecute
+    try {
+        $resolvedBinary = Resolve-BinarySourcePath -ExplicitPath $BinaryPath -Version $Version
+        $webhookSecret = Read-WebhookSecret -FilePath $WebhookFile
 
-    # 2. Prepare ProgramData root and state directory with non-admin Users removed.
-    [void](New-Item -ItemType Directory -Path $programDataDir -Force)
-    Set-RestrictedDirectoryACL -Path $programDataDir -TaskAccountSID $taskAccount.SID -TaskRights ([System.Security.AccessControl.FileSystemRights]::ReadAndExecute)
+        # 1. Install executable with locked-down Program Files ACLs (Users read+execute only).
+        [void](New-Item -ItemType Directory -Path $programFilesDir -Force)
+        Copy-Item -LiteralPath $resolvedBinary.Path -Destination $installedExe -Force
+        Unblock-File -LiteralPath $installedExe -ErrorAction SilentlyContinue
+        Set-RestrictedDirectoryACL -Path $programFilesDir -TaskAccountSID $taskAccount.SID -TaskRights ([System.Security.AccessControl.FileSystemRights]::ReadAndExecute) -AllowUsersReadExecute
+        Set-RestrictedFileACL -Path $installedExe -TaskAccountSID $taskAccount.SID -TaskRights ([System.Security.AccessControl.FileSystemRights]::ReadAndExecute) -AllowUsersReadExecute
 
-    [void](New-Item -ItemType Directory -Path $stateDir -Force)
-    Set-RestrictedDirectoryACL -Path $stateDir -TaskAccountSID $taskAccount.SID -TaskRights ([System.Security.AccessControl.FileSystemRights]::Modify)
+        # 2. Prepare ProgramData root and state directory with non-admin Users removed.
+        [void](New-Item -ItemType Directory -Path $programDataDir -Force)
+        Set-RestrictedDirectoryACL -Path $programDataDir -TaskAccountSID $taskAccount.SID -TaskRights ([System.Security.AccessControl.FileSystemRights]::ReadAndExecute)
 
-    # 3. Apply strict ACL to webhook.url BEFORE writing the secret into it.
-    if (-not (Test-Path -LiteralPath $webhookOutFile)) {
-        [System.IO.File]::WriteAllBytes($webhookOutFile, [byte[]]@())
-    }
-    Set-RestrictedFileACL -Path $webhookOutFile -TaskAccountSID $taskAccount.SID -TaskRights ([System.Security.AccessControl.FileSystemRights]::Read)
-    [System.IO.File]::WriteAllText($webhookOutFile, $webhookSecret, $utf8NoBom)
+        [void](New-Item -ItemType Directory -Path $stateDir -Force)
+        Set-RestrictedDirectoryACL -Path $stateDir -TaskAccountSID $taskAccount.SID -TaskRights ([System.Security.AccessControl.FileSystemRights]::Modify)
 
-    # 4. Write default config.json if absent, then lock down its ACL.
-    if (-not (Test-Path -LiteralPath $configFile)) {
-        $defaultConfig = @'
+        # 3. Apply strict ACL to webhook.url BEFORE writing the secret into it.
+        if (-not (Test-Path -LiteralPath $webhookOutFile)) {
+            [System.IO.File]::WriteAllBytes($webhookOutFile, [byte[]]@())
+        }
+        Set-RestrictedFileACL -Path $webhookOutFile -TaskAccountSID $taskAccount.SID -TaskRights ([System.Security.AccessControl.FileSystemRights]::Read)
+        [System.IO.File]::WriteAllText($webhookOutFile, $webhookSecret, $utf8NoBom)
+
+        # 4. Write default config.json if absent, then lock down its ACL.
+        if (-not (Test-Path -LiteralPath $configFile)) {
+            $defaultConfig = @'
 {
   "quiet_period": "10m",
   "include_defender_updates": false,
@@ -416,37 +647,40 @@ try {
   "log_channels": ["System"]
 }
 '@
-        [System.IO.File]::WriteAllText($configFile, $defaultConfig + "`n", $utf8NoBom)
+            [System.IO.File]::WriteAllText($configFile, $defaultConfig + "`n", $utf8NoBom)
+        }
+        Set-RestrictedFileACL -Path $configFile -TaskAccountSID $taskAccount.SID -TaskRights ([System.Security.AccessControl.FileSystemRights]::Read)
     }
-    Set-RestrictedFileACL -Path $configFile -TaskAccountSID $taskAccount.SID -TaskRights ([System.Security.AccessControl.FileSystemRights]::Read)
-}
-finally {
-    $webhookSecret = $null
-}
+    finally {
+        $webhookSecret = $null
+        if ($null -ne $resolvedBinary -and -not [string]::IsNullOrWhiteSpace($resolvedBinary.TempDir)) {
+            Remove-Item -LiteralPath $resolvedBinary.TempDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
 
-# 5. Reset any stale state.json so a reinstall establishes a fresh baseline.
-if (Test-Path -LiteralPath $stateFile) {
-    Remove-Item -LiteralPath $stateFile -Force
-}
+    # 5. Reset any stale state.json so a reinstall establishes a fresh baseline.
+    if (Test-Path -LiteralPath $stateFile) {
+        Remove-Item -LiteralPath $stateFile -Force
+    }
 
-# 6. Register the three scheduled tasks under \winupdate2hook\.
-Remove-ScheduledTasksAndFolder
+    # 6. Register the three scheduled tasks under \winupdate2hook\.
+    Remove-ScheduledTasksAndFolder
 
-$eventTriggerXml = @'
+    $eventTriggerXml = @'
     <EventTrigger>
       <Enabled>true</Enabled>
       <Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="System"&gt;&lt;Select Path="System"&gt;*[System[Provider[@Name='Microsoft-Windows-WindowsUpdateClient'] and (EventID=19 or EventID=20)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>
       <Delay>PT10M</Delay>
     </EventTrigger>
 '@
-$bootTriggerXml = @'
+    $bootTriggerXml = @'
     <BootTrigger>
       <Enabled>true</Enabled>
       <Delay>PT2M</Delay>
     </BootTrigger>
 '@
-$startBoundary = (Get-Date).AddMinutes(5).ToString('yyyy-MM-ddTHH:mm:ss')
-$periodicTriggerXml = @"
+    $startBoundary = (Get-Date).AddMinutes(5).ToString('yyyy-MM-ddTHH:mm:ss')
+    $periodicTriggerXml = @"
     <TimeTrigger>
       <Repetition>
         <Interval>PT5M</Interval>
@@ -457,43 +691,44 @@ $periodicTriggerXml = @"
     </TimeTrigger>
 "@
 
-$tasks = @(
-    @{ Name = 'OnUpdateEvent'; Triggers = $eventTriggerXml; Desc = 'Trigger winupdate2hook after Windows Update Events 19/20 (10m quiet delay).' },
-    @{ Name = 'OnStartup'; Triggers = $bootTriggerXml; Desc = 'Trigger winupdate2hook 2 minutes after startup to detect post-reboot completion or startup failures.' },
-    @{ Name = 'PeriodicRetry'; Triggers = $periodicTriggerXml; Desc = 'Run winupdate2hook every 5 minutes to flush quiet periods and retry failed Discord posts.' }
-)
+    $tasks = @(
+        @{ Name = 'OnUpdateEvent'; Triggers = $eventTriggerXml; Desc = 'Trigger winupdate2hook after Windows Update Events 19/20 (10m quiet delay).' },
+        @{ Name = 'OnStartup'; Triggers = $bootTriggerXml; Desc = 'Trigger winupdate2hook 2 minutes after startup to detect post-reboot completion or startup failures.' },
+        @{ Name = 'PeriodicRetry'; Triggers = $periodicTriggerXml; Desc = 'Run winupdate2hook every 5 minutes to flush quiet periods and retry failed Discord posts.' }
+    )
 
-foreach ($t in $tasks) {
-    $xml = New-TaskXml -PrincipalSID $taskAccount.SIDString -ExePath $installedExe -TriggersXml $t.Triggers -Description $t.Desc
-    [void](Register-ScheduledTask -TaskPath '\winupdate2hook\' -TaskName $t.Name -Xml $xml -Force)
-}
+    foreach ($t in $tasks) {
+        $xml = New-TaskXml -PrincipalSID $taskAccount.SIDString -ExePath $installedExe -TriggersXml $t.Triggers -Description $t.Desc
+        [void](Register-ScheduledTask -TaskPath '\winupdate2hook\' -TaskName $t.Name -Xml $xml -Force)
+    }
 
-# 7. Seed a fresh baseline immediately under the configured task account.
-if (-not $SkipBaseline) {
-    Start-ScheduledTask -TaskPath '\winupdate2hook\' -TaskName 'PeriodicRetry'
-    $deadline = (Get-Date).AddSeconds(25)
-    $completed = $false
-    while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 500
-        $taskObj = Get-ScheduledTask -TaskPath '\winupdate2hook\' -TaskName 'PeriodicRetry'
+    # 7. Seed a fresh baseline immediately under the configured task account.
+    if (-not $SkipBaseline) {
+        Start-ScheduledTask -TaskPath '\winupdate2hook\' -TaskName 'PeriodicRetry'
+        $deadline = (Get-Date).AddSeconds(25)
+        $completed = $false
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+            $taskObj = Get-ScheduledTask -TaskPath '\winupdate2hook\' -TaskName 'PeriodicRetry'
+            $taskInfo = Get-ScheduledTaskInfo -TaskPath '\winupdate2hook\' -TaskName 'PeriodicRetry'
+            if ($taskObj.State -ne 'Running' -and $taskInfo.LastTaskResult -ne 267009 -and (Test-Path -LiteralPath $stateFile)) {
+                $completed = $true
+                break
+            }
+        }
         $taskInfo = Get-ScheduledTaskInfo -TaskPath '\winupdate2hook\' -TaskName 'PeriodicRetry'
-        if ($taskObj.State -ne 'Running' -and $taskInfo.LastTaskResult -ne 267009 -and (Test-Path -LiteralPath $stateFile)) {
-            $completed = $true
-            break
+        if (-not $completed -or $taskInfo.LastTaskResult -ne 0) {
+            throw "Baseline task verification failed under $($taskAccount.DisplayName) (completed=$completed, LastTaskResult=$($taskInfo.LastTaskResult))."
         }
     }
-    $taskInfo = Get-ScheduledTaskInfo -TaskPath '\winupdate2hook\' -TaskName 'PeriodicRetry'
-    if (-not $completed -or $taskInfo.LastTaskResult -ne 0) {
-        throw "Baseline task verification failed under $($taskAccount.DisplayName) (completed=$completed, LastTaskResult=$($taskInfo.LastTaskResult))."
-    }
-}
 
-Write-Host 'Installation complete.'
-Write-Host "  Executable    : $installedExe"
-Write-Host "  Data dir      : $programDataDir"
-Write-Host "  Task account  : $($taskAccount.DisplayName)"
-Write-Host '  Tasks         : \winupdate2hook\OnUpdateEvent, \winupdate2hook\OnStartup, \winupdate2hook\PeriodicRetry'
-if (-not $SkipBaseline) {
-    Write-Host "  Baseline      : OK ($stateFile initialized by $($taskAccount.DisplayName))"
+    Write-Host 'Installation complete.'
+    Write-Host "  Executable    : $installedExe"
+    Write-Host "  Data dir      : $programDataDir"
+    Write-Host "  Task account  : $($taskAccount.DisplayName)"
+    Write-Host '  Tasks         : \winupdate2hook\OnUpdateEvent, \winupdate2hook\OnStartup, \winupdate2hook\PeriodicRetry'
+    if (-not $SkipBaseline) {
+        Write-Host "  Baseline      : OK ($stateFile initialized by $($taskAccount.DisplayName))"
+    }
+    Write-Host "Next: run `"$installedExe`" doctor --send-test to verify Discord webhook delivery."
 }
-Write-Host "Next: run `"$installedExe`" doctor --send-test to verify Discord webhook delivery."
