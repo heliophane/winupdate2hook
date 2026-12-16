@@ -33,6 +33,7 @@ func main() {
 		fmt.Fprintf(os.Stderr, "read manifest: %v\n", err)
 		os.Exit(1)
 	}
+	manifest = bytes.ReplaceAll(manifest, []byte("\r\n"), []byte("\n"))
 	if len(manifest) == 0 {
 		fmt.Fprintln(os.Stderr, "manifest is empty")
 		os.Exit(1)

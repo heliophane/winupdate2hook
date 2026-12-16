@@ -12,6 +12,7 @@ func TestWindowsManifestAndSYSOObjects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read manifest: %v", err)
 	}
+	manifest = bytes.ReplaceAll(manifest, []byte("\r\n"), []byte("\n"))
 	if !bytes.Contains(manifest, []byte(`level="asInvoker"`)) {
 		t.Fatalf("manifest missing asInvoker requestedExecutionLevel")
 	}

@@ -1,0 +1,2 @@
+*.manifest text eol=lf
+*.syso binary
