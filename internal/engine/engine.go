@@ -234,6 +234,12 @@ func (e *Engine) Run(ctx context.Context, opts Options) (Result, error) {
 			return Result{Action: "waiting_quiet_period", State: st, Notes: notes}, nil
 		}
 		installedItems, failedItems := eventsToReportItems(completed19, failed20)
+		installedItems = mergeStartedItems(installedItems, unmatched43)
+		pendingEvents := append(append([]eventlog.Event(nil), completed19...), failed20...)
+		if len(unmatched43) > 0 {
+			pendingEvents = append(pendingEvents, unmatched43...)
+			notes = append(notes, "included staged install-started update(s) awaiting reboot")
+		}
 		report := discord.Report{
 			Kind:          discord.KindSummary,
 			Host:          host,
@@ -244,7 +250,7 @@ func (e *Engine) Run(ctx context.Context, opts Options) (Result, error) {
 			Installed:     installedItems,
 			Failed:        failedItems,
 		}
-		pending := eventsToPending(append(append([]eventlog.Event(nil), completed19...), failed20...))
+		pending := eventsToPending(pendingEvents)
 		return e.deliverAndCommit(ctx, opts, now, st, nextBookmarks, report, true, false, pending, notes)
 	}
 
@@ -336,6 +342,12 @@ func (e *Engine) handleAwaitingReboot(
 				return Result{Action: "waiting_quiet_period", State: st, Notes: notes}, nil
 			}
 			installedItems, failedItems := eventsToReportItems(completed19, failed20)
+			installedItems = mergeStartedItems(installedItems, unmatched43)
+			newPending := append(append([]eventlog.Event(nil), completed19...), failed20...)
+			if len(unmatched43) > 0 {
+				newPending = append(newPending, unmatched43...)
+				notes = append(notes, "included staged install-started update(s) awaiting reboot")
+			}
 			report := discord.Report{
 				Kind:          discord.KindSummary,
 				Host:          host,
@@ -347,7 +359,7 @@ func (e *Engine) handleAwaitingReboot(
 				Failed:        failedItems,
 				SummaryNote:   "Additional updates processed while reboot is still pending.",
 			}
-			mergedPending := append(append([]state.PendingUpdate(nil), st.PendingUpdates...), eventsToPending(append(append([]eventlog.Event(nil), completed19...), failed20...))...)
+			mergedPending := append(append([]state.PendingUpdate(nil), st.PendingUpdates...), eventsToPending(newPending)...)
 			return e.deliverAndCommit(ctx, opts, now, st, nextBookmarks, report, true, false, mergedPending, notes)
 		}
 
@@ -369,8 +381,13 @@ func (e *Engine) handleAwaitingReboot(
 			return e.deliverAndCommit(ctx, opts, now, st, nextBookmarks, report, true, false, mergedPending, notes)
 		}
 
-		// Check 24h reboot reminder (sent once, never repeated).
+		// Check reboot reminder (sent once, never repeated).
 		if !st.RebootReminderSent && !st.RebootDetectedAt.IsZero() && now.Sub(st.RebootDetectedAt) >= e.Config.RebootReminderAfter.Duration {
+			reminderDur := e.Config.RebootReminderAfter.Duration
+			note := "Pending reboot flags have remained set for over 24 hours without a confirmed reboot."
+			if reminderDur > 0 && reminderDur != 24*time.Hour {
+				note = fmt.Sprintf("Pending reboot flags have remained set for over %s without a confirmed reboot.", discord.FormatReminderDuration(reminderDur))
+			}
 			report := discord.Report{
 				Kind:          discord.KindRebootReminder,
 				Host:          host,
@@ -379,7 +396,8 @@ func (e *Engine) handleAwaitingReboot(
 				Timestamp:     now,
 				Username:      e.Config.DiscordUsername,
 				Installed:     pendingToInstalledItems(st.PendingUpdates),
-				SummaryNote:   "Pending reboot flags have remained set for over 24 hours without a confirmed reboot.",
+				SummaryNote:   note,
+				ReminderAfter: reminderDur,
 			}
 			return e.deliverReminderAndCommit(ctx, opts, now, st, nextBookmarks, report, notes)
 		}
@@ -801,11 +819,19 @@ func activeInstallWait(unmatched43 []eventlog.Event, now time.Time, maxWait time
 		return false
 	}
 	newest := latestTime(unmatched43)
+	// Treat timestamps significantly ahead of now (backward RTC/NTP step) as settled rather than stalling.
+	if newest.After(now.Add(clockDriftTolerance)) {
+		return false
+	}
 	return now.Sub(newest) < maxWait
 }
 
 func quietElapsed(refTime, now time.Time, quiet time.Duration) bool {
 	if refTime.IsZero() {
+		return true
+	}
+	// If refTime is well ahead of now (e.g. a backward NTP/RTC clock step after boot), do not stall.
+	if refTime.After(now.Add(clockDriftTolerance)) {
 		return true
 	}
 	return now.Sub(refTime) >= quiet
@@ -847,6 +873,33 @@ func startedToItems(started43 []eventlog.Event) []discord.UpdateItem {
 		})
 	}
 	return items
+}
+
+func mergeStartedItems(installed []discord.UpdateItem, unmatched43 []eventlog.Event) []discord.UpdateItem {
+	if len(unmatched43) == 0 {
+		return installed
+	}
+	seen := make(map[string]struct{}, len(installed)+len(unmatched43))
+	for _, item := range installed {
+		key := strings.ToLower(strings.TrimSpace(item.Title))
+		if key != "" {
+			seen[key] = struct{}{}
+		}
+	}
+	for _, ev := range unmatched43 {
+		key := strings.ToLower(strings.TrimSpace(ev.UpdateTitle))
+		if key != "" {
+			if _, ok := seen[key]; ok {
+				continue
+			}
+			seen[key] = struct{}{}
+		}
+		installed = append(installed, discord.UpdateItem{
+			Title: ev.UpdateTitle,
+			KB:    ev.KB,
+		})
+	}
+	return installed
 }
 
 func eventsToPending(evs []eventlog.Event) []state.PendingUpdate {

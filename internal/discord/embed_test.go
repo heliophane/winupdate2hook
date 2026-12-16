@@ -90,6 +90,19 @@ func TestBuildPayloadColorsAndAllowedMentions(t *testing.T) {
 			wantTitle: "24h Reminder",
 		},
 		{
+			name: "custom 12h reboot reminder",
+			report: Report{
+				Kind:          KindRebootReminder,
+				Host:          "SRV01",
+				RebootPending: true,
+				Timestamp:     ts,
+				ReminderAfter: 12 * time.Hour,
+				SummaryNote:   "Reboot has been pending for over 12h.",
+			},
+			wantColor: ColorReboot,
+			wantTitle: "12h Reminder",
+		},
+		{
 			name: "doctor test",
 			report: Report{
 				Kind:        KindTest,

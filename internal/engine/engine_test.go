@@ -599,3 +599,129 @@ func TestEngineDryRunLockContentionAndLogClearRecovery(t *testing.T) {
 		t.Fatalf("posted stale event from before LastEventUTC: %q", h.poster.payloads[0].Embeds[0].Description)
 	}
 }
+
+func TestEngineRealWin11CumulativeStagedEvent43AlongsideEvent19s(t *testing.T) {
+	t0 := time.Date(2026, 12, 16, 14, 19, 30, 0, time.UTC)
+	h := newTestHarness(t, t0)
+	h.events.byChannel["System"] = []eventlog.Event{
+		{Channel: "System", RecordID: 9064, EventID: 19, TimeCreated: t0.Add(-5 * time.Second)},
+	}
+	h.run(t)
+
+	// Reproduce real Windows 11 26H2 Patch Tuesday batch: 3 completed updates (43->19)
+	// plus cumulative update KB5143579 emitting only Event 43 while reboot becomes pending.
+	h.events.byChannel["System"] = append(h.events.byChannel["System"],
+		eventlog.Event{Channel: "System", RecordID: 9065, EventID: 43, TimeCreated: t0.Add(9 * time.Second), UpdateTitle: "Update for Microsoft Defender Antivirus antimalware platform - KB4052623 (Version 4.18.26110.10) - Current Channel (Broad)", UpdateGUID: "{384c1ff3}", UpdateRevision: "200", KB: "KB4052623"},
+		eventlog.Event{Channel: "System", RecordID: 9072, EventID: 19, TimeCreated: t0.Add(23 * time.Second), UpdateTitle: "Update for Microsoft Defender Antivirus antimalware platform - KB4052623 (Version 4.18.26110.10) - Current Channel (Broad)", UpdateGUID: "{384c1ff3}", UpdateRevision: "200", KB: "KB4052623"},
+		eventlog.Event{Channel: "System", RecordID: 9073, EventID: 43, TimeCreated: t0.Add(25 * time.Second), UpdateTitle: "Update for Windows Security platform - KB5007651 (Version 10.0.29700.1004) - Current Channel (Broad)", UpdateGUID: "{5007651a}", UpdateRevision: "200", KB: "KB5007651"},
+		eventlog.Event{Channel: "System", RecordID: 9074, EventID: 19, TimeCreated: t0.Add(26 * time.Second), UpdateTitle: "Update for Windows Security platform - KB5007651 (Version 10.0.29700.1004) - Current Channel (Broad)", UpdateGUID: "{5007651a}", UpdateRevision: "200", KB: "KB5007651"},
+		eventlog.Event{Channel: "System", RecordID: 9077, EventID: 43, TimeCreated: t0.Add(65 * time.Second), UpdateTitle: "2026-12 .NET Framework Security Update (KB5137299)", UpdateGUID: "{5137299a}", UpdateRevision: "1", KB: "KB5137299"},
+		eventlog.Event{Channel: "System", RecordID: 9097, EventID: 19, TimeCreated: t0.Add(2 * time.Minute), UpdateTitle: "2026-12 .NET Framework Security Update (KB5137299)", UpdateGUID: "{5137299a}", UpdateRevision: "1", KB: "KB5137299"},
+		eventlog.Event{Channel: "System", RecordID: 9125, EventID: 43, TimeCreated: t0.Add(5 * time.Minute), UpdateTitle: "2026-12 Security Update (KB5143579) (26300.10251)", UpdateGUID: "{5143579a}", UpdateRevision: "1", KB: "KB5143579"},
+	)
+	h.sys.reboot = sysinfo.RebootStatus{Pending: true, WindowsUpdateRequired: true, CBSRebootPending: true}
+	h.now = t0.Add(16 * time.Minute)
+
+	res := h.run(t)
+	if res.Action != "posted" || len(h.poster.payloads) != 1 {
+		t.Fatalf("Action=%q payloads=%d", res.Action, len(h.poster.payloads))
+	}
+	e := h.poster.payloads[0].Embeds[0]
+	if e.Color != discord.ColorReboot {
+		t.Fatalf("Color = 0x%X, want yellow 0x%X", e.Color, discord.ColorReboot)
+	}
+	for _, kb := range []string{"KB4052623", "KB5007651", "KB5137299", "KB5143579"} {
+		if !strings.Contains(e.Description, kb) {
+			t.Fatalf("yellow reboot embed missing %s: %q", kb, e.Description)
+		}
+	}
+	foundPending5143579 := false
+	for _, p := range res.State.PendingUpdates {
+		if p.KB == "KB5143579" {
+			foundPending5143579 = true
+			break
+		}
+	}
+	if !foundPending5143579 {
+		t.Fatalf("PendingUpdates missing staged KB5143579: %#v", res.State.PendingUpdates)
+	}
+
+	// Also verify merging unmatched Event 43 when additional updates arrive while already awaiting reboot.
+	h.events.byChannel["System"] = append(h.events.byChannel["System"],
+		eventlog.Event{Channel: "System", RecordID: 9126, EventID: 19, TimeCreated: t0.Add(20 * time.Minute), UpdateTitle: "Extra Runtime Update (KB5009999)", UpdateGUID: "{5009999a}", UpdateRevision: "1", KB: "KB5009999"},
+		eventlog.Event{Channel: "System", RecordID: 9127, EventID: 43, TimeCreated: t0.Add(21 * time.Minute), UpdateTitle: "Second Staged Patch (KB5008888)", UpdateGUID: "{5008888a}", UpdateRevision: "1", KB: "KB5008888"},
+	)
+	h.now = t0.Add(35 * time.Minute)
+	resMid := h.run(t)
+	if resMid.Action != "posted" || len(h.poster.payloads) != 2 {
+		t.Fatalf("expected second yellow summary, got action=%q payloads=%d", resMid.Action, len(h.poster.payloads))
+	}
+	if !strings.Contains(h.poster.payloads[1].Embeds[0].Description, "KB5009999") || !strings.Contains(h.poster.payloads[1].Embeds[0].Description, "KB5008888") {
+		t.Fatalf("second awaiting-reboot embed missing updates: %q", h.poster.payloads[1].Embeds[0].Description)
+	}
+
+	// Reboot occurs and post-reboot Event 19 for KB5143579 arrives -> green Update Complete with KB5143579.
+	h.sys.reboot = sysinfo.RebootStatus{}
+	h.sys.bootTime = t0.Add(40 * time.Minute)
+	h.events.byChannel["System"] = append(h.events.byChannel["System"],
+		eventlog.Event{Channel: "System", RecordID: 9436, EventID: 19, TimeCreated: t0.Add(40*time.Minute + 21*time.Second), UpdateTitle: "2026-12 Security Update (KB5143579) (26300.10251)", UpdateGUID: "{5143579a}", UpdateRevision: "1", KB: "KB5143579"},
+	)
+	h.now = t0.Add(52 * time.Minute)
+	resFinal := h.run(t)
+	if resFinal.Action != "posted" || len(h.poster.payloads) != 3 {
+		t.Fatalf("Action=%q payloads=%d", resFinal.Action, len(h.poster.payloads))
+	}
+	finalEmbed := h.poster.payloads[2].Embeds[0]
+	if finalEmbed.Color != discord.ColorSuccess || !strings.Contains(finalEmbed.Title, "Update Complete") || !strings.Contains(finalEmbed.Description, "KB5143579") {
+		t.Fatalf("unexpected Update Complete embed: %#v", finalEmbed)
+	}
+}
+
+func TestEngineBackwardClockStepDoesNotStallQuietPeriod(t *testing.T) {
+	t0 := time.Date(2026, 12, 16, 15, 0, 0, 0, time.UTC)
+	h := newTestHarness(t, t0)
+	h.events.byChannel["System"] = []eventlog.Event{
+		{Channel: "System", RecordID: 9400, EventID: 19, TimeCreated: t0.Add(-time.Hour)},
+	}
+	h.run(t)
+
+	// Event logged while RTC was +1h ahead (16:01:43Z), followed by backward NTP step so now is 15:08:48Z.
+	h.events.byChannel["System"] = append(h.events.byChannel["System"],
+		eventlog.Event{Channel: "System", RecordID: 9436, EventID: 19, TimeCreated: t0.Add(61*time.Minute + 43*time.Second), UpdateTitle: "2026-12 Security Update (KB5143579) (26300.10251)", KB: "KB5143579"},
+	)
+	h.sys.bootTime = t0.Add(30 * time.Second)
+	h.now = t0.Add(8*time.Minute + 48*time.Second)
+
+	res := h.run(t)
+	if res.Action != "posted" || len(h.poster.payloads) != 1 {
+		t.Fatalf("backward clock step stalled quiet period: action=%q payloads=%d", res.Action, len(h.poster.payloads))
+	}
+	if !strings.Contains(h.poster.payloads[0].Embeds[0].Description, "KB5143579") {
+		t.Fatalf("expected KB5143579 in payload, got %q", h.poster.payloads[0].Embeds[0].Description)
+	}
+}
+
+func TestEngineCustomRebootReminderDuration(t *testing.T) {
+	t0 := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	h := newTestHarness(t, t0)
+	h.engine.Config.RebootReminderAfter = config.Duration{Duration: 12 * time.Hour}
+	h.events.byChannel["System"] = []eventlog.Event{{Channel: "System", RecordID: 10, EventID: 19, TimeCreated: t0.Add(-time.Hour)}}
+	h.run(t)
+
+	h.events.byChannel["System"] = append(h.events.byChannel["System"],
+		eventlog.Event{Channel: "System", RecordID: 11, EventID: 19, TimeCreated: t0, UpdateTitle: "Update 1 (KB5000001)", KB: "KB5000001"},
+	)
+	h.sys.reboot = sysinfo.RebootStatus{Pending: true, CBSRebootPending: true}
+	h.now = t0.Add(11 * time.Minute)
+	h.run(t)
+
+	h.now = t0.Add(11*time.Minute + 12*time.Hour)
+	res := h.run(t)
+	if res.Action != "posted" || len(h.poster.payloads) != 2 {
+		t.Fatalf("expected 12h reminder, got action=%q payloads=%d", res.Action, len(h.poster.payloads))
+	}
+	e := h.poster.payloads[1].Embeds[0]
+	if !strings.Contains(e.Title, "12h Reminder") || !strings.Contains(e.Description, "over 12h") {
+		t.Fatalf("unexpected custom reminder embed: title=%q desc=%q", e.Title, e.Description)
+	}
+}

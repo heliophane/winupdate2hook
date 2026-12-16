@@ -1,5 +1,7 @@
 package main
 
+//go:generate go run gen_syso.go
+
 import (
 	"context"
 	"encoding/json"

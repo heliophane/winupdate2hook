@@ -58,6 +58,7 @@ type Report struct {
 	Installed     []UpdateItem
 	Failed        []UpdateItem
 	SummaryNote   string
+	ReminderAfter time.Duration
 }
 
 // AllowedMentions disables Discord @everyone/@here/user/role pings.
@@ -277,7 +278,11 @@ func pickTitle(r Report) string {
 		if hasFail {
 			return "Windows Update — Reboot Still Required (Failures Logged)"
 		}
-		return "Windows Update — Reboot Still Required (24h Reminder)"
+		label := "24h"
+		if r.ReminderAfter > 0 && r.ReminderAfter != 24*time.Hour {
+			label = FormatReminderDuration(r.ReminderAfter)
+		}
+		return fmt.Sprintf("Windows Update — Reboot Still Required (%s Reminder)", label)
 	default:
 		if hasFail && r.RebootPending {
 			return "Windows Update — Failures Detected (Reboot Required)"
@@ -459,4 +464,18 @@ func formatInstalledLine(item UpdateItem) string {
 		return "✅ " + title + " [" + kb + "]"
 	}
 	return "✅ " + title
+}
+
+// FormatReminderDuration formats a reboot reminder interval compactly (e.g. "12h", "24h", "45m").
+func FormatReminderDuration(d time.Duration) string {
+	if d <= 0 {
+		return "24h"
+	}
+	if d%time.Hour == 0 {
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	}
+	if d < time.Hour && d%time.Minute == 0 {
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	}
+	return d.String()
 }

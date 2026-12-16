@@ -19,7 +19,7 @@ Short-lived Windows utility in Go that watches Windows Update installation event
 
 - **Official Discord hosts only over HTTPS:** Validates webhook URLs against `discord.com`, `discordapp.com`, `ptb.discord.com`, and `canary.discord.com`.
 - **No CLI secrets:** Never passes or accepts the webhook URL on the command line or environment variables; `install.ps1` prompts with hidden input (`Read-Host -AsSecureString`), applies restrictive ACLs to `webhook.url` **before** writing the secret, and strips `Users` / `Authenticated Users` / `Everyone` access from `%ProgramData%\winupdate2hook`.
-- **Least privilege:** Defaults to `NT AUTHORITY\LOCAL SERVICE` (`S-1-5-19`), which has read access to the `System` event log and both pending-reboot registry keys.
+- **Least privilege:** Defaults to `NT AUTHORITY\LOCAL SERVICE` (`S-1-5-19`), which has read access to the `System` event log and both pending-reboot registry keys, and embeds an `asInvoker` Windows application manifest (`requestedExecutionLevel level="asInvoker"`) so Windows 10/11 UAC Installer Detection does not block `winupdate2hook.exe` under non-elevated service accounts.
 - **Payload & error hygiene:** Sets `"allowed_mentions": {"parse": []}` on every message, sanitizes untrusted event titles, stays within Discord's 6000-character embed budget (prioritizing failures), disables HTTP redirects, and redacts webhook URLs/tokens from all logs, errors, `doctor` output, and `state.json`.
 - **Read-only toward Windows Update:** Never alters Windows Update settings, triggers updates, or reboots the host.
 
@@ -122,12 +122,16 @@ make check   # runs go vet (linux, windows/amd64, windows/arm64), go test -race,
 
 ## Windows Verification Status
 
-### Verified on Windows (Real Windows 11 Pro 26H2 VM & GitHub Actions `windows-latest`)
-- Windows 11 Pro 26H2 (`collect.ps1`): confirmed `System` channel holds Events `19`, `20`, `43`, verified exact `<EventData>` field names (`updateTitle`, `updateGuid`, `updateRevisionNumber`, `serviceGuid`, `errorCode`), zero-match `<Events>\r\n</Events>` output, `System` SDDL allowing `Service` (`SU`), and registry `ProductName="Windows 10 Pro"` quirk at build `26300`.
-- `windows-latest` CI (Windows Server 2025): `go vet`, `go test -race`, `version`, `collect.ps1` + scrubber tests and `install.ps1` helper tests under both Windows PowerShell 5.1 and PowerShell 7, `run --dry-run`, `doctor`, end-to-end `install.ps1` under `NT AUTHORITY\LOCAL SERVICE` (`PeriodicRetry` baseline initialization, strict `webhook.url` ACLs, 3 registered tasks), `-Uninstall`, and `-Uninstall -Purge`.
+### Verified on Windows (Real Windows 11 Pro 26H2 ARM64 VM & GitHub Actions `windows-latest`)
+- **Real Windows 11 Pro 26H2 (`26300.10251`, native `windows/arm64`, `EnableInstallerDetection=1`):**
+  - Native `windows/arm64` execution, `install.ps1` GitHub Releases self-download + `SHA256SUMS.txt` verification, strict DACLs, and `NT AUTHORITY\LOCAL SERVICE` scheduled task baseline initialization (`LastTaskResult=0`).
+  - Live Discord webhook delivery from both `doctor --send-test` and `NT AUTHORITY\LOCAL SERVICE` scheduled tasks (`PeriodicRetry`), plus clean on-demand execution of `OnStartup` (`LastTaskResult=0`).
+  - Real `System` channel Patch Tuesday event replay (`KB4052623`, `KB5007651`, `KB5137299`, and `Event 43`-staged `KB5143579`), `KB2267602` Defender definition filtering, and resilience to a `-1h` post-boot NTP clock step.
+  - `WindowsUpdate\Auto Update\RebootRequired` detection (`awaiting_reboot: true`, yellow embed) followed by a real VM reboot, automatic post-reboot `PeriodicRetry` boot-time confirmation, state clearance, and green `"Update Complete"` Discord delivery.
+- **Windows 11 Pro 26H2 (`collect.ps1`):** confirmed `System` channel holds Events `19`, `20`, `43`, verified exact `<EventData>` field names (`updateTitle`, `updateGuid`, `updateRevisionNumber`, `serviceGuid`, `errorCode`), zero-match `<Events>\r\n</Events>` output, `System` SDDL allowing `Service` (`SU`), and registry `ProductName="Windows 10 Pro"` quirk at build `26300`.
+- **`windows-latest` CI (Windows Server 2025):** `go vet`, `go test -race`, `version`, `collect.ps1` + scrubber tests and `install.ps1` helper tests under both Windows PowerShell 5.1 and PowerShell 7, `run --dry-run`, `doctor`, end-to-end `install.ps1` under `NT AUTHORITY\LOCAL SERVICE`, `-Uninstall`, and `-Uninstall -Purge`.
 
 ### Not Yet Verified on Real Windows
-- End-to-end live Discord delivery (`doctor --send-test` and real Windows Update summary posts) against a real Discord webhook.
-- Real Windows Update reboot-required registry keys (`RebootRequired` / `RebootPending`) during an actual pending cumulative update and their clearing after reboot, including `OnUpdateEvent` (`19`/`20`) and `OnStartup` task triggers on a real PC/VM.
-- GitHub Releases download path inside `install.ps1` against a published GitHub Release (`SHA256SUMS.txt` + `.exe` download).
-- `windows/arm64` `.exe` execution on native ARM64 Windows hardware (cross-compile verified only).
+- Live `Component Based Servicing\RebootPending` during an active mid-update window without a synthetic registry key.
+- Automatic `OnStartup` `BootTrigger` fire on a host without a `-1h` post-boot NTP clock step (which shifted the VM's `PT2M` boot timer), and real-time `OnUpdateEvent` (`19`/`20`) firing during an unattended Windows Update run.
+- Waiting a full 24 wall-clock hours in pending-reboot state for the one-time `24h` reminder embed.
